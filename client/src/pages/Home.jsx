@@ -1,22 +1,89 @@
-import React from 'react'
+import React, { useState } from 'react'
+import axios from 'axios'
+import { useNavigate } from 'react-router-dom'
 import '../styles/Home.css'
+import { savePlayerSession } from '../utils/storage'
+
+const API_BASE = import.meta.env.VITE_API_BASE
 
 function Home() {
+    const [playerName, setPlayerName] = useState("")
+    const [gameMode, setGameMode] = useState("")
+    const [infectionMode, setInfectionMode] = useState("100")
+    const navigate = useNavigate()
+
+    const handleSubmit = async (e) => {
+        e.preventDefault()
+
+        try {
+            const payload = { playerName, gameMode, infectionMode }
+            const res = await axios.post(`${API_BASE}/api/games`, payload)
+
+            if (res.data.ok) {
+                const { token, playerId, gameId } = res.data
+                savePlayerSession({ token, playerName, playerId, gameId, isHost: true })
+                navigate(`/${token}`)
+            } else {
+                alert("Error: " + res.data.error)
+            }
+        } catch (err) {
+            console.error(err)
+            alert("เกิดข้อผิดพลาดตอนสร้างห้อง")
+        }
+    }
+
     return (
-        <>
-            <form className='add'>
-                <input type="text" />
+        <form className='add' onSubmit={handleSubmit}>
+            <input
+                type="text"
+                className='input'
+                placeholder="ชื่อผู้เล่น"
+                value={playerName}
+                onChange={(e) => setPlayerName(e.target.value)}
+            />
 
-                <div className="btn-con">
-                    <button type="button" className='btn-add'>เพิ่มผู้เล่น</button>
-                    <button type="button" className='btn-delete'>ลบผู้เล่น</button>
-                </div>
+            <div className="game-mode-wrap">
+                <label htmlFor="gameMode">โหมดเกม</label>
+                <select
+                    id="gameMode"
+                    className="game-mode-select"
+                    value={gameMode}
+                    onChange={(e) => setGameMode(e.target.value)}
+                >
+                    <option value="" disabled>-- เลือกโหมด --</option>
+                    <option value="classic">Classic — มาตรฐานสมดุล</option>
+                    <option value="hardcore">Hardcore — โดนกัดแล้วตายทันที</option>
+                    <option value="custom">Custom — กำหนดเอง</option>
+                </select>
+            </div>
 
-                <div className="btn-con">
-                    <button type="submit" className='btn-start'>เริ่ม</button>
-                </div>
-            </form>
-        </>
+            <div className="checkbox-con">
+                <label className="checkbox-item">
+                    <input
+                        type="radio"
+                        name="infection"
+                        value="100"
+                        checked={infectionMode === "100"}
+                        onChange={(e) => setInfectionMode(e.target.value)}
+                    />
+                    <span>ติดเชื้อ 100%</span>
+                </label>
+                <label className="checkbox-item">
+                    <input
+                        type="radio"
+                        name="infection"
+                        value="zombie-based"
+                        checked={infectionMode === "zombie-based"}
+                        onChange={(e) => setInfectionMode(e.target.value)}
+                    />
+                    <span>โอกาสติดเชื้อตามจำนวนซอมบี้</span>
+                </label>
+            </div>
+
+            <div className="btn-con">
+                <button type="submit" className='btn-add'>สร้างห้อง</button>
+            </div>
+        </form>
     )
 }
 

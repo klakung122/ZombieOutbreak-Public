@@ -28,7 +28,7 @@ body {
 
 @media (prefers-color-scheme: light) {
   :root {
-    color: #fff;
-    background-color: #1A1A1A;
+    color: #1A1A1A;
+    background-color: #f3f3f3;
   }
 }

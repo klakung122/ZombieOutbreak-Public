@@ -7,7 +7,7 @@
     gap: 20px;
 }
 
-.add input {
+.add .input {
     width: 100%;
     padding: 12px 16px;
     border: 1px solid #ccc;
@@ -20,7 +20,7 @@
 }
 
 /* เอฟเฟกต์เวลาโฟกัส */
-.add input:focus {
+.add .input:focus {
     border-color: #39FF14;
     box-shadow: 0 0 0 3px rgba(107, 255, 114, 0.342);
 }
@@ -33,7 +33,6 @@
 }
 
 .btn-add,
-.btn-delete,
 .btn-start {
     display: flex;
     padding: 10px 0;
@@ -42,7 +41,7 @@
     align-content: center;
     flex: 1 0 0;
     border-radius: 5px;
-    background: #6C00FF;
+    background: #46bd4c;
     font-size: 20px;
     border: none;
     font-weight: 600;
@@ -50,9 +49,92 @@
 }
 
 .btn-start {
-    background: #3A3A3A;
+    background: #6C00FF;
 }
 
-.btn-delete {
-    background: #FF0900;
+.game-mode-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+}
+
+.game-mode-wrap>label {
+    font-size: 20px;
+    font-weight: 600;
+    text-align: center;
+    /* เทาเข้มอ่านง่าย */
+}
+
+.game-mode-select {
+    -webkit-appearance: none;
+    appearance: none;
+    padding: 12px 16px;
+    border-radius: 12px;
+    border: 1px solid rgba(200, 200, 200, 0.6);
+    background:
+        linear-gradient(transparent, transparent) no-repeat right 14px center / 10px 10px,
+        linear-gradient(180deg, #ffffff, #f9fafb);
+    box-shadow:
+        0 1px 2px rgba(0, 0, 0, 0.05),
+        0 3px 6px rgba(0, 0, 0, 0.06);
+    backdrop-filter: blur(6px);
+    font-size: 18px;
+    transition: border-color .2s ease, box-shadow .2s ease;
+    cursor: pointer;
+    text-align: center;
+}
+
+.game-mode-select option {
+    color: #374151;
+}
+
+.game-mode-select {
+    background: #fff;
+}
+
+.game-mode-select:focus {
+    outline: none;
+    border-color: #60a5fa;
+    box-shadow:
+        0 0 0 3px rgba(96, 165, 250, 0.3),
+        0 2px 8px rgba(0, 0, 0, 0.06);
+}
+
+.game-mode-select:hover {
+    border-color: rgba(156, 163, 175, 0.8);
+}
+
+.field input[type="text"] {
+    width: 100%;
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid rgba(200, 200, 200, 0.6);
+    background: #ffffff;
+    font-size: 14px;
+    transition: border-color .2s ease, box-shadow .2s ease;
+}
+
+.field input[type="text"]:focus {
+    outline: none;
+    border-color: #60a5fa;
+    box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.3);
+}
+
+.checkbox-con {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.checkbox-item {
+    display: flex;
+    gap: 10px;
+    font-size: 18px;
+    align-items: center;
+}
+
+.checkbox-item input {
+    width: 17px;
+    height: 17px;
 }

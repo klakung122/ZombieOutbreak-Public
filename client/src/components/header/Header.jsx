@@ -4,7 +4,7 @@ import './Header.css'
 function Header() {
     return (
         <div className='header'>
-            <img src="/zombie-white.png" />
+            <img src="/zombie-black.png" />
             <span>Zombie Outbreak</span>
         </div>
     )

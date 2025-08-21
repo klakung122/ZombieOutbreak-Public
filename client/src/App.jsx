@@ -6,7 +6,7 @@ import Header from './components/header/Header'
 import { Outlet, BrowserRouter, Routes, Route } from "react-router-dom"
 import ReactDOM from 'react-dom/client'
 import Home from './pages/Home'
-import Player from './pages/Player'
+import Play from './pages/Play'
 
 function Shell() {
   return (
@@ -25,7 +25,7 @@ export default function App() {
       <Routes>
         <Route element={<Shell />}>
           <Route index element={<Home />} />
-          <Route path='/player' element={<Player />} />
+          <Route path='/:token' element={<Play />} />
         </Route>
       </Routes>
     </BrowserRouter>
