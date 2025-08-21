@@ -89,7 +89,6 @@ export const listPlayersByToken = async (req, res) => {
     try {
         const { token } = req.params
 
-        // หา game_id จาก token (เก็บอยู่ใน games.name)
         const [g] = await conn.query(
             "SELECT id FROM games WHERE name = ? LIMIT 1",
             [token]
@@ -99,18 +98,99 @@ export const listPlayersByToken = async (req, res) => {
         }
         const gameId = g[0].id
 
-        // ดึงผู้เล่นทั้งหมดในห้อง (จะ filter is_alive ก็ได้)
+        // คืน is_host (NULL => 0) และเรียงให้ host มาก่อน
         const [players] = await conn.query(
-            `SELECT id, player_name, role_id, is_alive, created_at
+            `SELECT
+         id,
+         player_name,
+         role_id,
+         is_alive,
+         IFNULL(is_host, 0) AS is_host,
+         created_at
        FROM game_players
        WHERE game_id = ?
-       ORDER BY created_at ASC`,
+       ORDER BY IF(is_host = 1, 0, 1), created_at ASC`,
             [gameId]
         )
 
         res.json({ ok: true, players })
     } catch (err) {
         console.error(err)
+        res.status(500).json({ ok: false, error: "Internal Server Error" })
+    } finally {
+        conn.release()
+    }
+}
+
+export const removePlayer = async (req, res) => {
+    const conn = await pool.getConnection()
+    try {
+        const { token, playerId } = req.params
+
+        await conn.beginTransaction()
+
+        // หาเกมจาก token
+        const [g] = await conn.query(
+            "SELECT id, status FROM games WHERE name = ? LIMIT 1",
+            [token]
+        )
+        if (!g.length) {
+            await conn.rollback()
+            return res.status(404).json({ ok: false, error: "ไม่พบห้องนี้" })
+        }
+        const game = g[0]
+
+        // (แนะนำ) ลบได้เฉพาะตอน lobby
+        if (game.status !== 'lobby') {
+            await conn.rollback()
+            return res.status(400).json({ ok: false, error: "เกมเริ่มแล้ว ลบผู้เล่นไม่ได้" })
+        }
+
+        // เช็คผู้เล่นเป้าหมาย
+        const [rows] = await conn.query(
+            "SELECT id, is_host FROM game_players WHERE id = ? AND game_id = ? LIMIT 1",
+            [playerId, game.id]
+        )
+        if (!rows.length) {
+            await conn.rollback()
+            return res.status(404).json({ ok: false, error: "ไม่พบผู้เล่นนี้" })
+        }
+        if (rows[0].is_host === 1) {
+            await conn.rollback()
+            return res.status(409).json({ ok: false, error: "ลบหัวห้องไม่ได้" })
+        }
+
+        // ลบผู้เล่น
+        await conn.query(
+            "DELETE FROM game_players WHERE id = ? AND game_id = ?",
+            [playerId, game.id]
+        )
+
+        // รายชื่ออัปเดต
+        const [players] = await conn.query(
+            `SELECT
+         id,
+         player_name,
+         role_id,
+         is_alive,
+         IFNULL(is_host, 0) AS is_host,
+         created_at
+       FROM game_players
+       WHERE game_id = ?
+       ORDER BY IF(is_host = 1, 0, 1), created_at ASC`,
+            [game.id]
+        )
+
+        await conn.commit()
+
+        // broadcast ไปห้องนี้
+        const io = req.app.get('io')
+        io.emit('players:update', { token });
+
+        res.json({ ok: true, players })
+    } catch (err) {
+        console.error(err)
+        try { await conn.rollback() } catch { }
         res.status(500).json({ ok: false, error: "Internal Server Error" })
     } finally {
         conn.release()
