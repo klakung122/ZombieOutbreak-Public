@@ -13,24 +13,30 @@ function Home() {
     const navigate = useNavigate()
 
     const handleSubmit = async (e) => {
-        e.preventDefault()
+        e.preventDefault();
+
+        // ✅ ตรวจว่ากรอกครบหรือยัง
+        if (!playerName?.trim() || !gameMode || !infectionMode) {
+            alert("กรุณากรอกข้อมูลให้ครบ");
+            return;
+        }
 
         try {
-            const payload = { playerName, gameMode, infectionMode }
-            const res = await axios.post(`${API_BASE}/api/games`, payload)
+            const payload = { playerName, gameMode, infectionMode };
+            const res = await axios.post(`${API_BASE}/api/games`, payload);
 
             if (res.data.ok) {
-                const { token, playerId, gameId } = res.data
-                savePlayerSession({ token, playerName, playerId, gameId, isHost: true })
-                navigate(`/${token}`)
+                const { token, playerId, gameId } = res.data;
+                savePlayerSession({ token, playerName, playerId, gameId, isHost: true });
+                navigate(`/${token}`);
             } else {
-                alert("Error: " + res.data.error)
+                alert("Error: " + res.data.error);
             }
         } catch (err) {
-            console.error(err)
-            alert("เกิดข้อผิดพลาดตอนสร้างห้อง")
+            console.error(err);
+            alert("เกิดข้อผิดพลาดตอนสร้างห้อง");
         }
-    }
+    };
 
     return (
         <form className='add' onSubmit={handleSubmit}>
@@ -53,7 +59,6 @@ function Home() {
                     <option value="" disabled>-- เลือกโหมด --</option>
                     <option value="classic">Classic — มาตรฐานสมดุล</option>
                     <option value="hardcore">Hardcore — โดนกัดแล้วตายทันที</option>
-                    <option value="custom">Custom — กำหนดเอง</option>
                 </select>
             </div>
 
@@ -81,7 +86,7 @@ function Home() {
             </div>
 
             <div className="btn-con">
-                <button type="submit" className='btn-add'>สร้างห้อง</button>
+                <button type="submit" className='btn-add no-select'>สร้างห้อง</button>
             </div>
         </form>
     )

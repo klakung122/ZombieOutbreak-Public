@@ -1,11 +1,21 @@
 import express from "express";
-import { createGame, listPlayersByToken, joinGame, removePlayer } from "../controllers/gameController.js";
+import { createGame, listPlayersByToken, joinGame, removePlayer, startGame, getGameStatus } from "../controllers/gameController.js";
 
 const router = express.Router()
 
+function validateTokenFormat(req, res, next) {
+    const { token } = req.params
+    if (!/^[A-Z0-9]{5}$/.test(token)) {
+        return res.status(400).json({ ok: false, error: 'รูปแบบโทเคนไม่ถูกต้อง' })
+    }
+    next()
+}
+
 router.post("/", createGame);
-router.get("/:token/players", listPlayersByToken);
-router.delete('/:token/players/:playerId', removePlayer)
-router.post("/:token/join", joinGame)
+router.get("/:token/players", validateTokenFormat, listPlayersByToken);
+router.delete('/:token/players/:playerId', validateTokenFormat, removePlayer)
+router.post("/:token/join", validateTokenFormat, joinGame)
+router.post('/:token/start', validateTokenFormat, startGame)
+router.get('/:token/status', validateTokenFormat, getGameStatus)
 
 export default router
