@@ -260,63 +260,151 @@ export const joinGame = async (req, res) => {
     }
 };
 
+function shuffle(arr) {
+    for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+}
+
+function buildComposition(playerCount) {
+    if (playerCount < 6) {
+        throw new Error('ต้องมีผู้เล่นอย่างน้อย 6 คน');
+    }
+    if (playerCount === 6) {
+        return ['Alpha', 'Doctor', 'Police', 'Human', 'Human', 'Human'];
+    }
+    if (playerCount === 7) {
+        return ['Alpha', 'Doctor', 'Police', 'Hunter', 'Human', 'Human', 'Human'];
+    }
+    if (playerCount === 8) {
+        return ['Alpha', 'Carrier', 'Doctor', 'Police', 'Inspector', 'Human', 'Human', 'Human'];
+    }
+    if (playerCount === 9) {
+        return ['Alpha', 'Carrier', 'Doctor', 'Police', 'Hunter', 'Inspector', 'Human', 'Human', 'Human'];
+    }
+    // >= 10
+    const base9 = ['Alpha', 'Carrier', 'Doctor', 'Police', 'Hunter', 'Inspector', 'Human', 'Human', 'Human'];
+    const comp10 = [...base9, 'Madman']; // ใส่ Madman เพื่อเพิ่มความปั่น
+    const extraHumans = Math.max(0, playerCount - 10);
+    return [...comp10, ...Array(extraHumans).fill('Human')];
+}
+
+const ROLE_NAME_TO_CODE = {
+    Alpha: 'ALPHA',
+    Carrier: 'CARRIER',
+    Doctor: 'DOCTOR',
+    Police: 'POLICE',
+    Inspector: 'INSPECTOR',
+    Hunter: 'HUNTER',
+    Madman: 'MADMAN',
+    Human: 'HUMAN',
+};
+
 export const startGame = async (req, res) => {
-    const conn = await pool.getConnection()
+    const conn = await pool.getConnection();
     try {
-        const token = String(req.params.token || '').toUpperCase()
-        const playerId = Number(req.body?.playerId)
-
+        const token = String(req.params.token || '').toUpperCase();
+        const playerId = Number(req.body?.playerId);
         if (!Number.isInteger(playerId)) {
-            return res.status(422).json({ ok: false, error: 'missing/invalid playerId' })
+            return res.status(422).json({ ok: false, error: 'missing/invalid playerId' });
         }
 
-        await conn.beginTransaction()
+        await conn.beginTransaction();
 
-        const [g] = await conn.query(
-            'SELECT id, status FROM games WHERE name=? LIMIT 1',
-            [token]
-        )
-        if (!g.length) {
-            await conn.rollback()
-            return res.status(404).json({ ok: false, error: 'ไม่พบห้องนี้' })
-        }
-        const game = g[0]
+        const [g] = await conn.query('SELECT id, status FROM games WHERE name=? LIMIT 1', [token]);
+        if (!g.length) { await conn.rollback(); return res.status(404).json({ ok: false, error: 'ไม่พบห้องนี้' }); }
+        const game = g[0];
 
         if (game.status !== 'lobby') {
-            await conn.rollback()
-            return res.status(400).json({ ok: false, error: 'เกมเริ่มไปแล้ว' })
+            await conn.rollback();
+            return res.status(400).json({ ok: false, error: 'เกมเริ่มไปแล้ว' });
         }
 
-        // อนุญาตเฉพาะหัวห้อง
         const [me] = await conn.query(
             'SELECT is_host FROM game_players WHERE id=? AND game_id=? LIMIT 1',
             [playerId, game.id]
-        )
+        );
         if (!me.length || me[0].is_host !== 1) {
-            await conn.rollback()
-            return res.status(403).json({ ok: false, error: 'เฉพาะหัวห้องเท่านั้นที่เริ่มได้' })
+            await conn.rollback();
+            return res.status(403).json({ ok: false, error: 'เฉพาะหัวห้องเท่านั้นที่เริ่มได้' });
         }
 
-        // (ออปชัน) บังคับขั้นต่ำ 2 คน
-        const [pc] = await conn.query(
-            'SELECT COUNT(*) AS c FROM game_players WHERE game_id=?',
+        const [pcRows] = await conn.query('SELECT COUNT(*) AS c FROM game_players WHERE game_id=?', [game.id]);
+        const playerCount = Number(pcRows[0].c || 0);
+        if (playerCount < 6) {
+            await conn.rollback();
+            return res.status(400).json({ ok: false, error: 'ต้องมีผู้เล่นอย่างน้อย 6 คน' });
+        }
+
+        const [players] = await conn.query(
+            'SELECT id FROM game_players WHERE game_id=? ORDER BY created_at ASC, id ASC',
             [game.id]
-        )
-        if (pc[0].c < 2) {
-            await conn.rollback()
-            return res.status(400).json({ ok: false, error: 'ต้องมีผู้เล่นอย่างน้อย 2 คน' })
+        );
+        const playerIds = players.map(p => p.id);
+
+        const composition = buildComposition(playerCount);
+        if (composition.length !== playerIds.length) {
+            await conn.rollback();
+            return res.status(500).json({ ok: false, error: 'จำนวน role ไม่ตรงกับจำนวนผู้เล่น' });
         }
 
-        // ✅ ตรงกับ ENUM: in_progress
+        // ===== แก้ตรงนี้ให้ใช้ code =====
+        const roleCodes = composition.map(n => ROLE_NAME_TO_CODE[n]);
+        const uniqueCodes = [...new Set(roleCodes)];
+
+        const [roleRows] = await conn.query(
+            `SELECT id, code FROM roles WHERE code IN (${uniqueCodes.map(() => '?').join(',')})`,
+            uniqueCodes
+        );
+
+        const codeToId = new Map(roleRows.map(r => [r.code, r.id]));
+        const missingCodes = uniqueCodes.filter(c => !codeToId.has(c));
+        if (missingCodes.length) {
+            await conn.rollback();
+            return res.status(500).json({ ok: false, error: 'ไม่พบ role codes: ' + missingCodes.join(', ') });
+        }
+
+        shuffle(playerIds);
+        const roleIds = roleCodes.map(code => codeToId.get(code));
+
+        for (let i = 0; i < playerIds.length; i++) {
+            await conn.query('UPDATE game_players SET role_id=? WHERE id=?', [roleIds[i], playerIds[i]]);
+        }
+
+        // รวมจำนวนต่อ role_id ของเกมนี้
+        const countsMap = new Map();
+        for (const rid of roleIds) {
+            countsMap.set(rid, (countsMap.get(rid) || 0) + 1);
+        }
+
+        // เคลียร์สแนปช็อตเดิมของเกมนี้ (กันค่าซ้ำถ้ามีการกดเริ่มซ้ำ)
+        await conn.query('DELETE FROM game_role_allocations WHERE game_id=?', [game.id]);
+
+        // bulk insert สแนปช็อตใหม่
+        const rows = [...countsMap.entries()].map(([roleId, allocated_count]) => [game.id, roleId, allocated_count]);
+        if (rows.length) {
+            await conn.query(
+                'INSERT INTO game_role_allocations (game_id, role_id, allocated_count) VALUES ' +
+                rows.map(() => '(?,?,?)').join(','),
+                rows.flat()
+            );
+        }
+
         await conn.query(
-            "UPDATE games SET status='in_progress', current_day=1, current_phase='night' WHERE id=?",
+            "UPDATE games SET status='pending', current_day=1, current_phase='night' WHERE id=?",
             [game.id]
-        )
+        );
+        try {
+            await conn.query('UPDATE games SET player_count=? WHERE id=?', [playerCount, game.id]);
+        } catch (_) { }
 
         await conn.commit()
 
         const io = req.app.get('io')
         io.emit('game:started', { token });
+        io.emit('players:update', { token, reason: 'started' });
 
         res.json({ ok: true })
     } catch (e) {
@@ -342,3 +430,111 @@ export const getGameStatus = async (req, res) => {
         console.error(e); res.status(500).json({ ok: false, error: 'Internal Server Error' })
     } finally { conn.release() }
 }
+
+export const getPlayerById = async (req, res) => {
+    const conn = await pool.getConnection();
+    try {
+        const token = String(req.params.token || '').toUpperCase();
+        const playerId = Number(req.params.playerId);
+        if (!Number.isInteger(playerId)) {
+            return res.status(422).json({ ok: false, error: 'missing/invalid playerId' });
+        }
+
+        const [g] = await conn.query(
+            'SELECT id FROM games WHERE name=? LIMIT 1',
+            [token]
+        );
+        if (!g.length) return res.status(404).json({ ok: false, error: 'ไม่พบห้องนี้' });
+        const gameId = g[0].id;
+
+        const [rows] = await conn.query(
+            `SELECT
+         gp.id          AS player_id,
+         gp.player_name AS player_name,
+         gp.is_alive,
+         gp.is_host,
+         gp.is_ready,            -- ✅ ต้องมีบรรทัดนี้
+         gp.role_id,
+         r.code        AS role_code,
+         r.name_th     AS role_name_th,
+         r.description AS role_description
+       FROM game_players gp
+       LEFT JOIN roles r ON r.id = gp.role_id
+       WHERE gp.id = ? AND gp.game_id = ?
+       LIMIT 1`,
+            [playerId, gameId]
+        );
+
+        if (!rows.length) {
+            return res.status(404).json({ ok: false, error: 'ไม่พบผู้เล่นในห้องนี้' });
+        }
+
+        return res.json({ ok: true, player: rows[0] });
+    } catch (e) {
+        console.error(e);
+        return res.status(500).json({ ok: false, error: 'Internal Server Error' });
+    } finally {
+        conn.release();
+    }
+};
+
+export const setPlayerReady = async (req, res) => {
+    const conn = await pool.getConnection();
+    try {
+        const token = String(req.params.token || '').toUpperCase();
+        const playerId = Number(req.params.playerId);
+        const { ready } = req.body;
+
+        if (!Number.isInteger(playerId)) {
+            return res.status(422).json({ ok: false, error: 'missing/invalid playerId' });
+        }
+        const readyVal = Number(!!ready); // 0/1
+
+        await conn.beginTransaction();
+
+        // หาเกม
+        const [g] = await conn.query(
+            'SELECT id, status FROM games WHERE name=? LIMIT 1',
+            [token]
+        );
+        if (!g.length) { await conn.rollback(); return res.status(404).json({ ok: false, error: 'ไม่พบห้องนี้' }); }
+        const game = g[0];
+
+        // อนุญาตให้กดพร้อมเฉพาะช่วง pending
+        if (game.status !== 'pending') {
+            await conn.rollback();
+            return res.status(400).json({ ok: false, error: 'เกมเริ่มแล้ว กดพร้อมไม่ได้' });
+        }
+
+        // เช็กว่า player อยู่ในห้องนี้
+        const [p] = await conn.query(
+            'SELECT id FROM game_players WHERE id=? AND game_id=? LIMIT 1',
+            [playerId, game.id]
+        );
+        if (!p.length) {
+            await conn.rollback();
+            return res.status(404).json({ ok: false, error: 'ไม่พบผู้เล่นในห้องนี้' });
+        }
+
+        // อัปเดตสถานะ ready
+        await conn.query(
+            'UPDATE game_players SET is_ready=? WHERE id=?',
+            [readyVal, playerId]
+        );
+
+        await conn.commit();
+
+        // ถ้ามีระบบ socket อยู่ ตรงนี้ค่อย emit แจ้งห้อง (จะลบก็ได้)
+        // const io = req.app.get('io');
+        // io.emit('players:update', { token, reason: 'ready-changed' });
+
+        return res.json({ ok: true, playerId, is_ready: readyVal });
+    } catch (e) {
+        try { await pool.query('ROLLBACK') } catch { }
+        console.error(e);
+        return res.status(500).json({ ok: false, error: 'Internal Server Error' });
+    } finally {
+        conn.release();
+    }
+};
+

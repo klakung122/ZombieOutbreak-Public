@@ -37,15 +37,15 @@ function Play() {
                 if (!alive) return;
 
                 if (data?.ok) {
-                    const inProgress = data.status === 'in_progress';
-                    const finished = data.status === 'finished';
+                    const pending = data.status === 'pending';
+                    const ended = data.status === 'ended';
 
-                    if (finished) {
+                    if (ended) {
                         navigate('/', { replace: true });
                         return;
                     }
 
-                    if (inProgress) {
+                    if (pending) {
                         // ✅ ใช้รูปแบบใหม่: ต้องส่ง token เข้าไป
                         const session = getPlayerSession(token);
 

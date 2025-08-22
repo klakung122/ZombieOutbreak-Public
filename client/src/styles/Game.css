@@ -1,0 +1,22 @@
+.role {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    text-align: center;
+}
+
+.player.check-role {
+    cursor: pointer;
+}
+
+.role span:first-child {
+    font-size: 20px;
+}
+
+.role span:nth-child(2) {
+    font-size: 18px;
+}
+
+.btn-start.is-ready {
+    background-color: #ff4343;
+}
