@@ -1,5 +1,5 @@
 import express from "express";
-import { createGame, listPlayersByToken, joinGame, removePlayer, startGame, getGameStatus, getPlayerById, setPlayerReady } from "../controllers/gameController.js";
+import { createGame, listPlayersByToken, joinGame, removePlayer, pendingGame, getGameStatus, getPlayerById, setPlayerReady } from "../controllers/gameController.js";
 
 const router = express.Router()
 
@@ -15,7 +15,7 @@ router.post("/", createGame);
 router.get("/:token/players", validateTokenFormat, listPlayersByToken);
 router.delete('/:token/players/:playerId', validateTokenFormat, removePlayer)
 router.post("/:token/join", validateTokenFormat, joinGame)
-router.post('/:token/start', validateTokenFormat, startGame)
+router.post('/:token/pending', validateTokenFormat, pendingGame);
 router.get('/:token/status', validateTokenFormat, getGameStatus)
 router.get('/:token/players/:playerId', getPlayerById);
 router.patch('/:token/players/:playerId/ready', setPlayerReady);

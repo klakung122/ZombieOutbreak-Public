@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from 'react'
+import React, { useEffect, useState, useRef, useMemo, useCallback } from 'react'
 import '../styles/Player.css'
 import { FaWindowClose } from "react-icons/fa"
 import { useNavigate } from "react-router-dom"
@@ -19,9 +19,11 @@ function Player({ token, onStart }) {
     const qrBoxRef = useRef(null)
     const [joined, setJoined] = useState(() => !!getPlayerSession(token)?.playerName)
     const [nameInput, setNameInput] = useState("")
-    const session = React.useMemo(() => getPlayerSession(token), [token])
+    const session = useMemo(() => getPlayerSession(token), [token])
     const amHost = !!session?.isHost
     const myPlayerId = session?.playerId
+    const lastTsRef = useRef(0)
+    const mountedRef = useRef(true)
 
     const navigate = useNavigate()
 
@@ -29,9 +31,26 @@ function Player({ token, onStart }) {
     const closeInvite = () => setInviteOpen(false)
 
     useEffect(() => {
+        mountedRef.current = true
+
         const s = getPlayerSession(token)
         if (s?.playerId) {
-            socket.emit('join-room', { token, playerId: s.playerId })
+            // ✅ ให้ตรงกับ backend: 'room:join'
+            socket.emit('room:join', token.toUpperCase())
+        }
+
+        // ถ้าหลุดแล้วต่อใหม่ ให้ join อัตโนมัติด้วย
+        const onConnect = () => {
+            const ss = getPlayerSession(token)
+            if (ss?.playerId) {
+                socket.emit('room:join', token.toUpperCase())
+            }
+        }
+        socket.on('connect', onConnect)
+
+        return () => {
+            mountedRef.current = false
+            socket.off('connect', onConnect)
         }
     }, [token, joined])
 
@@ -68,68 +87,112 @@ function Player({ token, onStart }) {
         }
     };
 
-    const fetchPlayers = React.useCallback(async () => {
+    const fetchPlayers = useCallback(async () => {
         try {
             setLoading(true)
             const res = await axios.get(`${API_BASE}/api/games/${token}/players`)
             const list = res.data.players || []
-            setPlayers(list); setError(""); return { list }
+            if (!mountedRef.current) return { list: null }
+            setPlayers(list)
+            setError("")
+            return { list }
         } catch (e) {
             if (axios.isAxiosError(e) && [400, 404].includes(e.response?.status)) {
                 clearPlayerSession(token)
                 navigate('/', { replace: true })
                 return { notFound: true }
             }
-            console.error(e); setPlayers([]); setError("โหลดรายชื่อผู้เล่นไม่สำเร็จ")
+            console.error(e)
+            if (mountedRef.current) {
+                setPlayers([])
+                setError("โหลดรายชื่อผู้เล่นไม่สำเร็จ")
+            }
             return { notFound: false }
-        } finally { setLoading(false) }
+        } finally {
+            if (mountedRef.current) setLoading(false)
+        }
     }, [token, navigate])
 
-    const ensureRedirectIfKicked = React.useCallback((list) => {
+    const ensureRedirectIfKicked = useCallback((list) => {
         const s = getPlayerSession(token)
         if (s?.playerId && !list.some(p => p.id === s.playerId)) {
-            // เราโดนเตะออกแล้ว
+            // โดนเตะ
             clearPlayerSession(token)
             navigate('/', { replace: true })
         }
     }, [token, navigate])
 
     useEffect(() => {
+        let cancelled = false
+
         const handleNotFound = () => {
             clearPlayerSession(token)
             navigate('/', { replace: true })
         }
 
         // โหลดครั้งแรก
-        fetchPlayers().then(r => {
-            if (r?.list) ensureRedirectIfKicked(r.list)
-            else if (r?.notFound) { clearPlayerSession(token); navigate('/', { replace: true }) }
+        fetchPlayers().then((r) => {
+            if (cancelled) return
+            if (r?.list) {
+                ensureRedirectIfKicked(r.list)
+            } else if (r?.notFound) {
+                handleNotFound()
+            }
         })
 
-        // ฟัง realtime
+        // --- จัดการ players:update / players:refresh ---
         const onPlayersUpdate = async (payload) => {
-            if (Array.isArray(payload)) {
-                setPlayers(payload)
+            if (cancelled) return
+
+            // รองรับ legacy ที่ส่งเป็น array
+            const isLegacyArray = Array.isArray(payload)
+            const msg = isLegacyArray ? { token, players: payload, ts: Date.now() } : payload
+
+            if (msg?.token?.toUpperCase() !== token.toUpperCase()) return
+
+            // กันแพ็กเกจเก่าทับใหม่
+            const incomingTs = typeof msg.ts === 'number' ? msg.ts : Date.now()
+            if (incomingTs < lastTsRef.current) return
+            lastTsRef.current = incomingTs
+
+            if (Array.isArray(msg.players)) {
+                if (!mountedRef.current) return
+                setPlayers(msg.players)
                 setError("")
                 setLoading(false)
-                ensureRedirectIfKicked(payload)
+                ensureRedirectIfKicked(msg.players)
 
-                // sync isHost ใน localStorage (ออปชัน)
                 const s = getPlayerSession(token)
                 if (s?.playerId) {
-                    const me = payload.find(p => p.id === s.playerId)
+                    const me = msg.players.find(p => p.id === s.playerId)
                     const nowHost = !!me?.is_host
                     if (s.isHost !== nowHost) savePlayerSession({ ...s, isHost: nowHost })
                 }
-            } else {
-                const r = await fetchPlayers()
-                if (r?.list) ensureRedirectIfKicked(r.list)   // ✅ และเช็คตอน fallback
-                else if (r?.notFound) { clearPlayerSession(token); navigate('/', { replace: true }) }
+                return
             }
+
+            // ถ้า server แค่สั่งให้รีเฟรช
+            const r = await fetchPlayers()
+            if (cancelled) return
+            if (r?.list) ensureRedirectIfKicked(r.list)
+            else if (r?.notFound) handleNotFound()
+        }
+
+        const onPlayersRefresh = async () => {
+            const r = await fetchPlayers()
+            if (cancelled) return
+            if (r?.list) ensureRedirectIfKicked(r.list)
+            else if (r?.notFound) handleNotFound()
         }
 
         socket.on('players:update', onPlayersUpdate)
-        return () => socket.off('players:update', onPlayersUpdate)
+        socket.on('players:refresh', onPlayersRefresh)
+
+        return () => {
+            cancelled = true
+            socket.off('players:update', onPlayersUpdate)
+            socket.off('players:refresh', onPlayersRefresh)
+        }
     }, [fetchPlayers, token, navigate, ensureRedirectIfKicked])
 
     const copyLink = async () => {
@@ -137,7 +200,7 @@ function Player({ token, onStart }) {
         alert('คัดลอกลิงก์แล้ว!')
     }
 
-    const handleKick = React.useCallback(async (pid) => {
+    const handleKick = useCallback(async (pid) => {
         if (!confirm('ลบผู้เล่นคนนี้ออกจากห้องใช่ไหม?')) return
         try {
             setLoading(true)
@@ -156,7 +219,7 @@ function Player({ token, onStart }) {
     const handleStartGame = async () => {
         try {
             // แนะนำให้ส่ง playerId ไปด้วย เพื่อให้เซิร์ฟเวอร์เช็คสิทธิ์หัวห้อง
-            await axios.post(`${API_BASE}/api/games/${token}/start`, {
+            await axios.post(`${API_BASE}/api/games/${token}/pending`, {
                 playerId: session?.playerId,
             })
             onStart?.()

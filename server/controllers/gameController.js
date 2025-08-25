@@ -1,4 +1,5 @@
 import pool from "../db.js"
+import { scheduleCountdown, cancelCountdown } from '../countdownManager.js'
 
 export const createGame = async (req, res) => {
     const conn = await pool.getConnection();
@@ -85,88 +86,90 @@ export const createGame = async (req, res) => {
 };
 
 export const listPlayersByToken = async (req, res) => {
-    const conn = await pool.getConnection()
+    const conn = await pool.getConnection();
     try {
-        const { token } = req.params
+        const token = String(req.params.token || "").toUpperCase();
 
         const [g] = await conn.query(
             "SELECT id FROM games WHERE name = ? LIMIT 1",
             [token]
-        )
+        );
         if (!g.length) {
-            return res.status(404).json({ ok: false, error: "ไม่พบห้องนี้" })
+            return res.status(404).json({ ok: false, error: "ไม่พบห้องนี้" });
         }
-        const gameId = g[0].id
+        const gameId = g[0].id;
 
-        // คืน is_host (NULL => 0) และเรียงให้ host มาก่อน
+        // ✅ เพิ่ม is_ready และคงลำดับ host มาก่อนเช่นเดิม
         const [players] = await conn.query(
             `SELECT
          id,
          player_name,
          role_id,
          is_alive,
-         IFNULL(is_host, 0) AS is_host,
+         IFNULL(is_host, 0)  AS is_host,
+         IFNULL(is_ready, 0) AS is_ready,
          created_at
        FROM game_players
        WHERE game_id = ?
        ORDER BY IF(is_host = 1, 0, 1), created_at ASC`,
             [gameId]
-        )
+        );
 
-        res.json({ ok: true, players })
+        // ✅ สรุปความพร้อม (กัน client ต้องคำนวณเอง)
+        const total = players.length;
+        const readyCount = players.reduce((acc, p) => acc + (Number(p.is_ready) === 1 ? 1 : 0), 0);
+        const allReady = total > 0 && readyCount === total;
+
+        return res.json({ ok: true, players, summary: { total, readyCount, allReady } });
     } catch (err) {
-        console.error(err)
-        res.status(500).json({ ok: false, error: "Internal Server Error" })
+        console.error(err);
+        return res.status(500).json({ ok: false, error: "Internal Server Error" });
     } finally {
-        conn.release()
+        conn.release();
     }
-}
+};
 
 export const removePlayer = async (req, res) => {
     const conn = await pool.getConnection()
     try {
-        const { token, playerId } = req.params
+        const token = String(req.params.token || '').toUpperCase()
+        const playerId = Number(req.params.playerId)  // ✅ แปลงเป็นตัวเลข
 
         await conn.beginTransaction()
 
-        // หาเกมจาก token
         const [g] = await conn.query(
-            "SELECT id, status FROM games WHERE name = ? LIMIT 1",
+            'SELECT id, status FROM games WHERE name = ? LIMIT 1',
             [token]
         )
         if (!g.length) {
             await conn.rollback()
-            return res.status(404).json({ ok: false, error: "ไม่พบห้องนี้" })
+            return res.status(404).json({ ok: false, error: 'ไม่พบห้องนี้' })
         }
         const game = g[0]
 
-        // (แนะนำ) ลบได้เฉพาะตอน lobby
         if (game.status !== 'lobby') {
             await conn.rollback()
-            return res.status(400).json({ ok: false, error: "เกมเริ่มแล้ว ลบผู้เล่นไม่ได้" })
+            return res.status(400).json({ ok: false, error: 'เกมเริ่มแล้ว ลบผู้เล่นไม่ได้' })
         }
 
-        // เช็คผู้เล่นเป้าหมาย
         const [rows] = await conn.query(
-            "SELECT id, is_host FROM game_players WHERE id = ? AND game_id = ? LIMIT 1",
+            'SELECT id, is_host FROM game_players WHERE id = ? AND game_id = ? LIMIT 1',
             [playerId, game.id]
         )
         if (!rows.length) {
             await conn.rollback()
-            return res.status(404).json({ ok: false, error: "ไม่พบผู้เล่นนี้" })
+            return res.status(404).json({ ok: false, error: 'ไม่พบผู้เล่นนี้' })
         }
         if (rows[0].is_host === 1) {
             await conn.rollback()
-            return res.status(409).json({ ok: false, error: "ลบหัวห้องไม่ได้" })
+            return res.status(409).json({ ok: false, error: 'ลบหัวห้องไม่ได้' })
         }
 
-        // ลบผู้เล่น
         await conn.query(
-            "DELETE FROM game_players WHERE id = ? AND game_id = ?",
+            'DELETE FROM game_players WHERE id = ? AND game_id = ?',
             [playerId, game.id]
         )
 
-        // รายชื่ออัปเดต
         const [players] = await conn.query(
             `SELECT
          id,
@@ -183,15 +186,19 @@ export const removePlayer = async (req, res) => {
 
         await conn.commit()
 
-        // broadcast ไปห้องนี้
+        // ✅ broadcast เฉพาะห้องนี้
         const io = req.app.get('io')
-        io.emit('players:update', { token });
+        io.to(token.toUpperCase()).emit('players:update', {
+            token: token.toUpperCase(),
+            players,
+            ts: Date.now(),
+        })
 
-        res.json({ ok: true, players })
+        return res.json({ ok: true, players })
     } catch (err) {
         console.error(err)
         try { await conn.rollback() } catch { }
-        res.status(500).json({ ok: false, error: "Internal Server Error" })
+        return res.status(500).json({ ok: false, error: 'Internal Server Error' })
     } finally {
         conn.release()
     }
@@ -247,8 +254,8 @@ export const joinGame = async (req, res) => {
         );
 
         await conn.commit();
-        const io = req.app.get('io');
-        io.emit('players:update', { token });
+        const io = req.app.get('io')
+        io.to(token).emit('players:update', { token })
 
         return res.json({ ok: true, playerId: result.insertId, gameId: game.id });
     } catch (err) {
@@ -302,7 +309,7 @@ const ROLE_NAME_TO_CODE = {
     Human: 'HUMAN',
 };
 
-export const startGame = async (req, res) => {
+export const pendingGame = async (req, res) => {
     const conn = await pool.getConnection();
     try {
         const token = String(req.params.token || '').toUpperCase();
@@ -403,8 +410,10 @@ export const startGame = async (req, res) => {
         await conn.commit()
 
         const io = req.app.get('io')
-        io.emit('game:started', { token });
-        io.emit('players:update', { token, reason: 'started' });
+
+        // แจ้งเฉพาะห้องนี้
+        io.to(token).emit('game:started', { token, ts: Date.now() })
+        io.to(token).emit('players:update', { token, reason: 'started', ts: Date.now() })
 
         res.json({ ok: true })
     } catch (e) {
@@ -488,45 +497,49 @@ export const setPlayerReady = async (req, res) => {
         if (!Number.isInteger(playerId)) {
             return res.status(422).json({ ok: false, error: 'missing/invalid playerId' });
         }
-        const readyVal = Number(!!ready); // 0/1
+        const readyVal = Number(!!ready);
 
         await conn.beginTransaction();
 
-        // หาเกม
-        const [g] = await conn.query(
-            'SELECT id, status FROM games WHERE name=? LIMIT 1',
-            [token]
-        );
+        const [g] = await conn.query('SELECT id, status FROM games WHERE name=? LIMIT 1', [token]);
         if (!g.length) { await conn.rollback(); return res.status(404).json({ ok: false, error: 'ไม่พบห้องนี้' }); }
         const game = g[0];
 
-        // อนุญาตให้กดพร้อมเฉพาะช่วง pending
         if (game.status !== 'pending') {
             await conn.rollback();
             return res.status(400).json({ ok: false, error: 'เกมเริ่มแล้ว กดพร้อมไม่ได้' });
         }
 
-        // เช็กว่า player อยู่ในห้องนี้
-        const [p] = await conn.query(
-            'SELECT id FROM game_players WHERE id=? AND game_id=? LIMIT 1',
-            [playerId, game.id]
-        );
-        if (!p.length) {
-            await conn.rollback();
-            return res.status(404).json({ ok: false, error: 'ไม่พบผู้เล่นในห้องนี้' });
-        }
+        const [p] = await conn.query('SELECT id FROM game_players WHERE id=? AND game_id=? LIMIT 1', [playerId, game.id]);
+        if (!p.length) { await conn.rollback(); return res.status(404).json({ ok: false, error: 'ไม่พบผู้เล่นในห้องนี้' }); }
 
-        // อัปเดตสถานะ ready
-        await conn.query(
-            'UPDATE game_players SET is_ready=? WHERE id=?',
-            [readyVal, playerId]
+        await conn.query('UPDATE game_players SET is_ready=? WHERE id=?', [readyVal, playerId]);
+
+        const [[sum]] = await conn.query(
+            `SELECT SUM(is_ready=1) AS ready, COUNT(*) AS total
+       FROM game_players WHERE game_id=?`,
+            [game.id]
         );
 
         await conn.commit();
 
-        // ถ้ามีระบบ socket อยู่ ตรงนี้ค่อย emit แจ้งห้อง (จะลบก็ได้)
-        // const io = req.app.get('io');
-        // io.emit('players:update', { token, reason: 'ready-changed' });
+        const io = req.app.get('io');
+        // แจ้งเปลี่ยนสถานะคนที่กด
+        io.to(token).emit('players:update', { token, reason: 'ready-changed', playerId, is_ready: readyVal, ts: Date.now() });
+
+        // ถ้าทุกคนพร้อม → ตั้งนับถอยหลัง + เริ่มเกมอัตโนมัติเมื่อครบเวลา
+        if (game.status === 'pending' && Number(sum.ready) === Number(sum.total) && sum.total >= 1) {
+            scheduleCountdown({
+                gameId: game.id,
+                token,
+                seconds: 5, // ให้ตรงกับ client
+                startGameInternal, // ฟังก์ชันภายในด้านบน
+                io
+            });
+        } else {
+            // ยังไม่ครบ/มีคนยกเลิก → ยกเลิกนับถอยหลังถ้ากำลังนับอยู่
+            cancelCountdown({ gameId: game.id, token, io });
+        }
 
         return res.json({ ok: true, playerId, is_ready: readyVal });
     } catch (e) {
@@ -538,3 +551,39 @@ export const setPlayerReady = async (req, res) => {
     }
 };
 
+export async function startGameInternal({ gameId, token, reason = '' }) {
+    const conn = await pool.getConnection()
+    try {
+        await conn.beginTransaction()
+
+        const [[g]] = await conn.query('SELECT status FROM games WHERE id=? LIMIT 1', [gameId])
+        if (!g) { await conn.rollback(); return }
+        if (g.status !== 'pending') { await conn.rollback(); return }
+
+        // ✅ เปลี่ยนเป็น 'game' ให้ตรง ENUM
+        await conn.query(
+            "UPDATE games SET status='game', current_phase='night' WHERE id=? AND status='pending'",
+            [gameId]
+        )
+
+        const [playersAfter] = await conn.query(
+            `SELECT id, player_name, role_id, is_alive, IFNULL(is_host,0) AS is_host, created_at
+       FROM game_players WHERE game_id=? 
+       ORDER BY IF(is_host=1,0,1), created_at ASC`,
+            [gameId]
+        )
+
+        await conn.commit()
+
+        const io = globalThis.appIo || null
+        if (io) {
+            io.to(token).emit('game:started', { token, reason, ts: Date.now() })
+            io.to(token).emit('players:update', { token, players: playersAfter, reason: 'game-started', ts: Date.now() })
+        }
+    } catch (e) {
+        try { await conn.rollback() } catch { }
+        console.error('startGameInternal error:', e)
+    } finally {
+        conn.release()
+    }
+}
