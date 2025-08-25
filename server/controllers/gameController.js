@@ -560,7 +560,6 @@ export async function startGameInternal({ gameId, token, reason = '' }) {
         if (!g) { await conn.rollback(); return }
         if (g.status !== 'pending') { await conn.rollback(); return }
 
-        // ✅ เปลี่ยนเป็น 'game' ให้ตรง ENUM
         await conn.query(
             "UPDATE games SET status='game', current_phase='night' WHERE id=? AND status='pending'",
             [gameId]
@@ -577,8 +576,9 @@ export async function startGameInternal({ gameId, token, reason = '' }) {
 
         const io = globalThis.appIo || null
         if (io) {
-            io.to(token).emit('game:started', { token, reason, ts: Date.now() })
-            io.to(token).emit('players:update', { token, players: playersAfter, reason: 'game-started', ts: Date.now() })
+            const ts = Date.now()
+            io.to(token).emit('game:started', { token, reason, ts })
+            io.to(token).emit('players:update', { token, players: playersAfter, reason: 'game-started', ts })
         }
     } catch (e) {
         try { await conn.rollback() } catch { }

@@ -243,19 +243,18 @@ function Game({ token }) {
                 checkAllReady()
                 return
             }
-            // fallback เร็วขึ้นนิดนึง
             Promise.all([refresh(), checkAllReady()])
         }
 
         const onGameStarted = (msg) => {
             if (!sameRoom(msg?.token)) return
             setGameStatus('game')
-            setPhase('night');
-            nightShownRef.current = false;
+            setPhase('night')
+            nightShownRef.current = false
             setAllReady(false)
             setCountdownEndAt(null)
             setCountdownKey(k => k + 1)
-            showNightOverlay();
+            showNightOverlay()
             refresh()
         }
 
