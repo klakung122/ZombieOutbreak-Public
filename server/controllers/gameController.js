@@ -99,30 +99,43 @@ export const listPlayersByToken = async (req, res) => {
         }
         const gameId = g[0].id;
 
-        // ✅ เพิ่ม is_ready และคงลำดับ host มาก่อนเช่นเดิม
+        // ✅ ใช้คอลัมน์ที่มีจริงใน roles: code, name_th, description
         const [players] = await conn.query(
             `SELECT
-         id,
-         player_name,
-         role_id,
-         is_alive,
-         IFNULL(is_host, 0)  AS is_host,
-         IFNULL(is_ready, 0) AS is_ready,
-         created_at
-       FROM game_players
-       WHERE game_id = ?
-       ORDER BY IF(is_host = 1, 0, 1), created_at ASC`,
+         gp.id,
+         gp.player_name,
+         gp.role_id,
+         gp.is_alive,
+         IFNULL(gp.is_host, 0)  AS is_host,
+         IFNULL(gp.is_ready, 0) AS is_ready,
+         gp.bullets_remaining,
+         gp.created_at,
+         r.code        AS role_code,
+         r.name_th     AS role_name_th,
+         r.description AS role_description
+       FROM game_players gp
+       LEFT JOIN roles r ON r.id = gp.role_id
+       WHERE gp.game_id = ?
+       ORDER BY IF(gp.is_host = 1, 0, 1), gp.created_at ASC`,
             [gameId]
         );
 
-        // ✅ สรุปความพร้อม (กัน client ต้องคำนวณเอง)
         const total = players.length;
         const readyCount = players.reduce((acc, p) => acc + (Number(p.is_ready) === 1 ? 1 : 0), 0);
         const allReady = total > 0 && readyCount === total;
 
-        return res.json({ ok: true, players, summary: { total, readyCount, allReady } });
+        return res.json({
+            ok: true,
+            players,
+            summary: { total, readyCount, allReady }
+        });
     } catch (err) {
-        console.error(err);
+        // 👇 ช่วยให้เห็น error จริงใน console ทันที
+        console.error("listPlayersByToken error:", err?.sqlMessage || err?.message, {
+            code: err?.code,
+            errno: err?.errno,
+            sqlState: err?.sqlState
+        });
         return res.status(500).json({ ok: false, error: "Internal Server Error" });
     } finally {
         conn.release();
@@ -556,29 +569,59 @@ export async function startGameInternal({ gameId, token, reason = '' }) {
     try {
         await conn.beginTransaction()
 
-        const [[g]] = await conn.query('SELECT status FROM games WHERE id=? LIMIT 1', [gameId])
+        // เช็กว่าเกมอยู่สถานะพร้อมเริ่ม
+        const [[g]] = await conn.query(
+            'SELECT status FROM games WHERE id=? LIMIT 1',
+            [gameId]
+        )
         if (!g) { await conn.rollback(); return }
         if (g.status !== 'pending') { await conn.rollback(); return }
 
+        // อัปเดตสถานะเกมและ phase ปัจจุบัน
         await conn.query(
             "UPDATE games SET status='game', current_phase='night' WHERE id=? AND status='pending'",
             [gameId]
         )
 
+        // บันทึก phase คืนที่ 1 (night) และเวลาเริ่ม
+        // หมายเหตุ: มี UNIQUE (game_id, day_number, phase) แล้ว
+        // ใช้ ON DUPLICATE เพื่อกันกรณีมีแถวนี้อยู่แล้ว
+        await conn.query(
+            `
+      INSERT INTO phases (game_id, day_number, phase, started_at)
+      VALUES (?, 1, 'night', NOW())
+      ON DUPLICATE KEY UPDATE
+        started_at = VALUES(started_at),
+        ended_at = NULL
+      `,
+            [gameId]
+        )
+
+        // โหลดรายชื่อผู้เล่นหลังเริ่มเกม
         const [playersAfter] = await conn.query(
             `SELECT id, player_name, role_id, is_alive, IFNULL(is_host,0) AS is_host, created_at
-       FROM game_players WHERE game_id=? 
+       FROM game_players
+       WHERE game_id=?
        ORDER BY IF(is_host=1,0,1), created_at ASC`,
             [gameId]
         )
 
         await conn.commit()
 
+        // ยิง socket events
         const io = globalThis.appIo || null
         if (io) {
             const ts = Date.now()
             io.to(token).emit('game:started', { token, reason, ts })
             io.to(token).emit('players:update', { token, players: playersAfter, reason: 'game-started', ts })
+            io.to(token).emit('phase:started', {
+                token,
+                gameId,
+                dayNumber: 1,
+                phase: 'night',
+                startedAt: new Date().toISOString(),
+                ts
+            })
         }
     } catch (e) {
         try { await conn.rollback() } catch { }

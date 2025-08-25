@@ -1,17 +1,15 @@
 import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react'
 import '../styles/Game.css'
-import { useNavigate } from 'react-router-dom'
 import axios from 'axios'
 import { getPlayerSession } from '../utils/storage'
 import ModalWrapper from '../components/ModalWrapper'
 import { socket } from '../socket'
 import { CountdownCircleTimer } from "react-countdown-circle-timer"
+import PhaseDirector from '../components/phase/PhaseDirector'
 
 const API_BASE = import.meta.env.VITE_API_BASE
 
 function Game({ token }) {
-    const navigate = useNavigate()
-
     const [Popup, setPopup] = useState(false)
     const openPopup = () => setPopup(true)
     const closePopup = () => setPopup(false)
@@ -330,6 +328,16 @@ function Game({ token }) {
                         return <span className='countdown'>{displaySecs}</span>
                     }}
                 </CountdownCircleTimer>
+            )}
+
+
+            {gameStatus === 'game' && phase === 'night' && (
+                <div className="night-director-container">
+                    <PhaseDirector
+                        token={token}
+                        API_BASE={API_BASE}
+                    />
+                </div>
             )}
 
             <ModalWrapper isOpen={Popup} onClose={closePopup}>
