@@ -40,6 +40,16 @@ function Game({ token }) {
     const nightTimerRef = useRef(null);
     const nightShownRef = useRef(false);
     const [currentDay, setCurrentDay] = useState(1)
+    const [dayOverlay, setDayOverlay] = useState(false)
+    const dayTimerRef = useRef(null)
+
+    useEffect(() => () => clearTimeout(dayTimerRef.current), [])
+
+    const showDayOverlay = useCallback(() => {
+        setDayOverlay(true)
+        clearTimeout(dayTimerRef.current)
+        dayTimerRef.current = setTimeout(() => setDayOverlay(false), 5000)
+    }, [])
 
     const showNightOverlay = useCallback(() => {
         if (nightShownRef.current) return; // ไม่โชว์ซ้ำรัว ๆ
@@ -255,13 +265,44 @@ function Game({ token }) {
             refresh()
         }
 
+        // ✅ ฟังการเปลี่ยน phase จากเซิร์ฟเวอร์
+        const onPhaseStarted = (msg) => {
+            if (!sameRoom(msg?.token)) return
+            const p = msg?.phase
+            setPhase(p)
+
+            // รีเซ็ตตัวจับเวลา client-side (ถ้ามีใช้อยู่) ทุกครั้งที่เปลี่ยนเฟส
+            setCountdownEndAt(null)
+            setCountdownKey(k => k + 1)
+
+            if (p === 'night') {
+                // เริ่มกลางคืนใหม่
+                nightShownRef.current = false
+                showNightOverlay()
+            } else if (p === 'day') {
+                setNightOverlay(false)
+                showDayOverlay()   // ← เอา // ออกให้เรียกจริง
+            }
+        }
+
+        // (ออปชัน) ถ้ามีอีเวนต์เฉพาะเพื่อโชว์ "ทุกคนลืมตา"
+        const onDayWake = (msg) => {
+            if (!sameRoom(msg?.token)) return
+            showDayOverlay()   // ← เอา // ออกให้เรียกจริง
+        }
+
         socket.on('players:update', onPlayersUpdate)
         socket.on('game:started', onGameStarted)
+        socket.on('phase:started', onPhaseStarted)
+        socket.on('day:wake', onDayWake)
+
         return () => {
             socket.off('players:update', onPlayersUpdate)
             socket.off('game:started', onGameStarted)
+            socket.off('phase:started', onPhaseStarted)
+            socket.off('day:wake', onDayWake)
         }
-    }, [token, refresh, checkAllReady, showNightOverlay])
+    }, [token, refresh, checkAllReady, showNightOverlay, showDayOverlay])
 
     const toggleReady = async () => {
         if (!playerId) return;
@@ -307,6 +348,12 @@ function Game({ token }) {
             {nightOverlay && (
                 <div className="night-overlay">
                     <div className="night-overlay__card">ทุกคนหลับตา</div>
+                </div>
+            )}
+
+            {dayOverlay && (
+                <div className="night-overlay">
+                    <div className="night-overlay__card">ทุกคนลืมตา</div>
                 </div>
             )}
 

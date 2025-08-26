@@ -70,7 +70,64 @@ export function initSocket(server, options = {}) {
         return endAt
     }
 
-    // ====== Night sequence (server-driven) ======
+    // ===== ปิดคืน -> เปิดกลางวัน (วันเดิม) =====
+    async function endNightStartDay(token) {
+        const T = String(token).toUpperCase()
+        const conn = await pool.getConnection()
+        try {
+            await conn.beginTransaction()
+
+            const [[g]] = await conn.query(
+                'SELECT id, current_day FROM games WHERE name=? LIMIT 1',
+                [T]
+            )
+            if (!g) { await conn.rollback(); return }
+            const gameId = g.id
+            const dayNum = Number(g.current_day || 1)
+
+            // ปิดคืน (แถวคืนนี้)
+            await conn.query(
+                `UPDATE phases
+         SET ended_at = NOW()
+       WHERE game_id=? AND day_number=? AND phase='night' AND ended_at IS NULL`,
+                [gameId, dayNum]
+            )
+
+            // เปิดกลางวัน (วันเดิม)
+            await conn.query(
+                `INSERT INTO phases (game_id, day_number, phase, started_at)
+         VALUES (?, ?, 'day', NOW())
+       ON DUPLICATE KEY UPDATE
+         started_at = COALESCE(started_at, VALUES(started_at)),
+         ended_at   = NULL`,
+                [gameId, dayNum]
+            )
+
+            // flip phase ปัจจุบัน
+            await conn.query(`UPDATE games SET current_phase='day' WHERE id=?`, [gameId])
+
+            await conn.commit()
+
+            // broadcast เปลี่ยนเฟส + โอเวอร์เลย์
+            const ts = Date.now()
+            io.to(T).emit('phase:started', {
+                token: T,
+                gameId,
+                dayNumber: dayNum,
+                phase: 'day',
+                startedAt: new Date().toISOString(),
+                ts
+            })
+            io.to(T).emit('day:wake', { token: T, ts })
+        } catch (e) {
+            try { await conn.rollback() } catch { }
+            console.error('endNightStartDay error:', e)
+        } finally {
+            conn.release()
+        }
+    }
+
+    // ===== Night sequence (server-driven) =====
     async function runNightInternal(token) {
         const T = String(token).toUpperCase()
         clearRoomTimer(T)
@@ -78,16 +135,30 @@ export function initSocket(server, options = {}) {
         const g = await getGameByToken(T)
         if (!g || g.current_phase !== 'night') return
 
-        // ✅ คงลำดับตายตัวของคืนนี้ (คืนแรกตัด INSPECTOR/HUNTER) – ไม่ filter ที่นี่
-        const BASE_ORDER = buildOrder(g.current_day)
+        // ลำดับตายตัวของคืนนี้ (คืนแรกตัด INSPECTOR/HUNTER)
+        const BASE_ORDER = buildOrder(g.current_day) // ['POLICE','DOCTOR','ZOMBIE'] ในคืนแรก
+
+        // รองรับ alias (เช่น ZOMBIE กลุ่มนี้มีโค้ดจริงเป็น ALPHA)
+        const ALIASES = {
+            POLICE: ['POLICE'],
+            INSPECTOR: ['INSPECTOR'],
+            HUNTER: ['HUNTER'],
+            DOCTOR: ['DOCTOR'],
+            ZOMBIE: ['ZOMBIE', 'ALPHA', 'ALPHA_ZOMBIE'],
+        }
+        const hasAny = (group, aliveSet) => (ALIASES[group] || [group]).some(c => aliveSet.has(c))
+        const pickOne = (group, aliveSet) => (ALIASES[group] || [group]).find(c => aliveSet.has(c)) || null
 
         const STEP_MS = 30_000
         let idx = 0
 
-        const endNight = () => {
+        // ✅ จบคืน: เคลียร์ state แล้ว flip เป็น day
+        const endNight = async () => {
             clearRoomTimer(T)
             setRoomState(T, { roleCode: null, endAt: null })
-            io.to(T).emit('night:sequence:done', { token: T, ts: nowMs() })
+            // (จะ emit night:sequence:done ด้วยก็ได้ ถ้าคลไคลเอนต์ยังฟังอยู่)
+            // io.to(T).emit('night:sequence:done', { token: T, ts: nowMs() })
+            await endNightStartDay(T) // <-- สำคัญ: เปลี่ยนเฟสเป็น day + emit "ทุกคนลืมตา"
         }
 
         const step = async () => {
@@ -99,16 +170,19 @@ export function initSocket(server, options = {}) {
                 return
             }
 
-            // ✅ เช็กบทที่ยังมีชีวิต แล้ว "เลื่อนไปบทถัดไป" จนกว่าจะเจอบทที่มีคนอยู่
-            const freshAlive = await getAliveRoleCodes(g2.id)
-            while (idx < BASE_ORDER.length && !freshAlive.has(BASE_ORDER[idx])) {
+            // ข้ามบทที่ไม่มีคนมีชีวิตในกลุ่มนั้น
+            const freshAlive = await getAliveRoleCodes(g2.id) // Set ของ role_code ยังมีชีวิต (เช่น POLICE, DOCTOR, ALPHA)
+            while (idx < BASE_ORDER.length && !hasAny(BASE_ORDER[idx], freshAlive)) {
                 idx++
             }
-            if (idx >= BASE_ORDER.length) return endNight()
+            if (idx >= BASE_ORDER.length) {
+                await endNight()
+                return
+            }
 
-            const code = BASE_ORDER[idx]
-
-            beginRole(T, code, STEP_MS)
+            const group = BASE_ORDER[idx]
+            const codeToCall = pickOne(group, freshAlive) // โค้ดจริงที่จะ emit (เช่น 'ALPHA')
+            beginRole(T, codeToCall, STEP_MS)
 
             setRoomState(T, {
                 timer: setTimeout(() => {
@@ -117,6 +191,7 @@ export function initSocket(server, options = {}) {
                         clearRoomTimer(T)
                         setRoomState(T, { roleCode: null, endAt: null })
                         io.to(T).emit('role:cancel', { token: T, ts: nowMs() })
+                        console.error('night step error:', e)
                     })
                 }, STEP_MS),
             })
@@ -129,11 +204,11 @@ export function initSocket(server, options = {}) {
                     clearRoomTimer(T)
                     setRoomState(T, { roleCode: null, endAt: null })
                     io.to(T).emit('role:cancel', { token: T, ts: nowMs() })
+                    console.error('night start error:', e)
                 })
             }, 7000),
         })
     }
-
 
     // เปิดไว้ให้เรียกจากที่อื่น เช่น startGameInternal
     globalThis.runNight = async (_ioIgnored, token) => {
