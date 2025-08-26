@@ -413,7 +413,7 @@ export const pendingGame = async (req, res) => {
         }
 
         await conn.query(
-            "UPDATE games SET status='pending', current_day=1, current_phase='night' WHERE id=?",
+            "UPDATE games SET status='pending', current_day=1 WHERE id=?",
             [game.id]
         );
         try {

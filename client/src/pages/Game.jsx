@@ -5,7 +5,6 @@ import { getPlayerSession } from '../utils/storage'
 import ModalWrapper from '../components/ModalWrapper'
 import { socket } from '../socket'
 import { CountdownCircleTimer } from "react-countdown-circle-timer"
-import PhaseDirector from '../components/phase/PhaseDirector'
 
 const API_BASE = import.meta.env.VITE_API_BASE
 
@@ -328,16 +327,6 @@ function Game({ token }) {
                         return <span className='countdown'>{displaySecs}</span>
                     }}
                 </CountdownCircleTimer>
-            )}
-
-
-            {gameStatus === 'game' && phase === 'night' && (
-                <div className="night-director-container">
-                    <PhaseDirector
-                        token={token}
-                        API_BASE={API_BASE}
-                    />
-                </div>
             )}
 
             <ModalWrapper isOpen={Popup} onClose={closePopup}>
