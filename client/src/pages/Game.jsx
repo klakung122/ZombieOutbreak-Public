@@ -5,6 +5,7 @@ import { getPlayerSession } from '../utils/storage'
 import ModalWrapper from '../components/ModalWrapper'
 import { socket } from '../socket'
 import { CountdownCircleTimer } from "react-countdown-circle-timer"
+import NightDirector from '../components/phase/NightDirector'
 
 const API_BASE = import.meta.env.VITE_API_BASE
 
@@ -38,6 +39,7 @@ function Game({ token }) {
     const [nightOverlay, setNightOverlay] = useState(false);
     const nightTimerRef = useRef(null);
     const nightShownRef = useRef(false);
+    const [currentDay, setCurrentDay] = useState(1)
 
     const showNightOverlay = useCallback(() => {
         if (nightShownRef.current) return; // ไม่โชว์ซ้ำรัว ๆ
@@ -59,16 +61,14 @@ function Game({ token }) {
 
     const fetchStatus = useCallback(async () => {
         try {
-            const { data } = await axios.get(`${API_BASE}/api/games/${token}/status`);
+            const { data } = await axios.get(`${API_BASE}/api/games/${token}/status`)
             if (data?.ok) {
-                setGameStatus(data.status);
-                setPhase(data.current_phase);
-                if (data.status === 'game' && data.current_phase === 'night') {
-                    showNightOverlay();
-                }
+                setGameStatus(data.status)
+                setPhase(data.current_phase)
+                setCurrentDay(Number(data.current_day || 1))
             }
         } catch { }
-    }, [token, showNightOverlay]);
+    }, [token])
 
     useEffect(() => { fetchStatus() }, [fetchStatus])
 
@@ -327,6 +327,10 @@ function Game({ token }) {
                         return <span className='countdown'>{displaySecs}</span>
                     }}
                 </CountdownCircleTimer>
+            )}
+
+            {gameStatus === 'game' && phase === 'night' && (
+                <NightDirector token={token} phase={phase} getNowMs={nowMs} />
             )}
 
             <ModalWrapper isOpen={Popup} onClose={closePopup}>

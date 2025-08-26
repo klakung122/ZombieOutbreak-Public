@@ -609,19 +609,37 @@ export async function startGameInternal({ gameId, token, reason = '' }) {
         await conn.commit()
 
         // ยิง socket events
+        // ... หลัง commit แล้ว
         const io = globalThis.appIo || null
         if (io) {
             const ts = Date.now()
-            io.to(token).emit('game:started', { token, reason, ts })
-            io.to(token).emit('players:update', { token, players: playersAfter, reason: 'game-started', ts })
-            io.to(token).emit('phase:started', {
-                token,
+            const T = String(token).toUpperCase()
+
+            io.to(T).emit('game:started', { token: T, reason, ts })
+            io.to(T).emit('players:update', { token: T, players: playersAfter, reason: 'game-started', ts })
+            io.to(T).emit('phase:started', {
+                token: T,
                 gameId,
                 dayNumber: 1,
                 phase: 'night',
                 startedAt: new Date().toISOString(),
                 ts
             })
+
+            // ✅ เริ่มลำดับกลางคืนทันที + รอให้ตั้ง endAt สำเร็จ
+            try {
+                if (typeof globalThis.runNight === 'function') {
+                    await globalThis.runNight(io, T)            // ใช้ await ให้ชัวร์
+                } else {
+                    // fallback ชั่วคราว (แต่ควรหลีกเลี่ยง broadcast ทั้งเซิร์ฟเวอร์)
+                    io.to(T).emit('night:server:ready', { token: T, ts })
+                    io.sockets.emit('night:start', { token: T })
+                }
+            } catch (err) {
+                console.error('runNight failed:', err)
+                // แจ้ง client ให้รู้ว่าล้มเหลว (optional)
+                io.to(T).emit('role:cancel', { token: T, ts: Date.now() })
+            }
         }
     } catch (e) {
         try { await conn.rollback() } catch { }
