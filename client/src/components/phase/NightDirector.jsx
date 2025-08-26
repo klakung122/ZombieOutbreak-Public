@@ -1,36 +1,35 @@
 // NightDirector.jsx (server-driven, hardened)
-import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react'
-import { CountdownCircleTimer } from 'react-countdown-circle-timer'
+import React, { useEffect, useMemo, useState, useCallback } from 'react'
 import { socket } from '../../socket'
+import RoleCardByCode from './RoleCardByCode'
 
-/**
- * Props:
- *  - token
- *  - phase: 'night' | 'day'
- *  - getNowMs?: () => number   // ถ้าไม่ส่งมา จะ fallback เป็น Date.now()
- */
-export default function NightDirector({ token, phase, getNowMs }) {
+export default function NightDirector({ token, phase, getNowMs, myRole, isAlive = true }) {
     const safeNowMs = useCallback(() => {
         try {
             const v = getNowMs ? getNowMs() : Date.now()
             return Number.isFinite(v) ? v : Date.now()
-        } catch {
-            return Date.now()
-        }
+        } catch { return Date.now() }
     }, [getNowMs])
 
     const [open, setOpen] = useState(false)
     const [roleCode, setRoleCode] = useState(null)
     const [roleEndAt, setRoleEndAt] = useState(null)
-    const [key, setKey] = useState(0)
 
-    const label = useMemo(() => ({
-        POLICE: 'ตำรวจ (Police) ทำงาน',
-        INSPECTOR: 'ผู้ตรวจ (Inspector) ทำงาน',
-        HUNTER: 'นักล่า (Hunter) ทำงาน',
-        DOCTOR: 'หมอ (Doctor) ทำงาน',
-        ALPHA: 'ซอมบี้ (Zombie) ทำงาน',
+    const AUDIENCE = useMemo(() => ({
+        POLICE: ['POLICE'],
+        INSPECTOR: ['INSPECTOR'],
+        HUNTER: ['HUNTER'],
+        DOCTOR: ['DOCTOR'],
+        ALPHA: ['ALPHA'],
     }), [])
+
+    const my = (myRole || '').toUpperCase()
+
+    const isAudience = useCallback((activeCode) => {
+        const active = String(activeCode || '').toUpperCase()
+        const group = AUDIENCE[active] || [active]
+        return group.includes(my)
+    }, [AUDIENCE, my])
 
     const sameRoom = useCallback(
         (t) => String(t || '').toUpperCase() === String(token || '').toUpperCase(),
@@ -42,14 +41,13 @@ export default function NightDirector({ token, phase, getNowMs }) {
             if (!sameRoom(t)) return
             setRoleCode(roleCode || null)
             setRoleEndAt(Number(endAt) || null)
-            setKey(k => k + 1)
-            setOpen(true)
+            // โชว์เฉพาะคนที่เป็นบทนั้นและยังมีชีวิต
+            setOpen(isAlive && isAudience(roleCode))
         }
 
         const onCancel = ({ token: t }) => {
             if (!sameRoom(t)) return
             setOpen(false); setRoleCode(null); setRoleEndAt(null)
-            setKey(k => k + 1)
         }
 
         const onNone = ({ token: t }) => {
@@ -62,7 +60,6 @@ export default function NightDirector({ token, phase, getNowMs }) {
         socket.on('night:sequence:done', onCancel)
         socket.on('role:none', onNone)
 
-        // เข้าห้อง + ขอสถานะล่าสุด
         const T = String(token || '').toUpperCase()
         if (T) {
             socket.emit('room:join', T)
@@ -92,49 +89,37 @@ export default function NightDirector({ token, phase, getNowMs }) {
             socket.off('connect', onConnect)
             document.removeEventListener('visibilitychange', onVis)
         }
-    }, [sameRoom, token])
+        // ⬇️ ใส่ deps ให้ครบ เพราะใช้ isAudience/isAlive ใน handler
+    }, [sameRoom, token, isAudience, isAlive])
 
-    // รีเซ็ต/ปิดเมื่อไม่ใช่กลางคืน
+    // ปิด overlay เมื่อออกจากกลางคืน
     useEffect(() => {
         if (phase !== 'night') {
             setOpen(false); setRoleCode(null); setRoleEndAt(null)
-            setKey(k => k + 1)
         }
     }, [phase])
 
-    // --- Fallback แสดง overlay แม้ยังคำนวน remain ไม่ได้ ---
     if (!open) return null
 
     const endAtNum = Number(roleEndAt)
     const code = roleCode ? String(roleCode).toUpperCase() : ''
-
     const remainRaw = endAtNum ? (endAtNum - safeNowMs()) / 1000 : 0
     const remain = Number.isFinite(remainRaw) ? Math.ceil(remainRaw) : 0
-    const ROLE_SECONDS = 30
+
+    // gate ขั้นสุดท้าย กันเผื่อหลุดเงื่อนไข
+    if (!roleEndAt || !roleCode || !isAlive || !isAudience(roleCode)) return null
 
     return (
-        <div className="night-director-overlay">
-            <div className="night-director-card">
-                <div style={{ marginBottom: 10 }}>
-                    {label[code] || (code ? code : 'กำลังเตรียมบทบาท...')}
-                </div>
-
-                {(endAtNum && remain > 0 &&
-                    <CountdownCircleTimer
-                        key={key}
-                        isPlaying
-                        duration={ROLE_SECONDS}                 // เริ่มจากเวลาคงเหลือจริง
-                        initialRemainingTime={remain}
-                        size={170}
-                        strokeWidth={12}
-                        colors="#616161"
-                        trailColor="rgba(0,0,0,.12)"
-                        onComplete={() => ({ shouldRepeat: false })}
-                    >
-                        {({ remainingTime }) => <span className="countdown">{remainingTime}</span>}
-                    </CountdownCircleTimer>
-                )}
-            </div>
-        </div>
+        <>
+            <RoleCardByCode
+                code={code}
+                remain={remain}
+                endAtNum={endAtNum}
+                timerKey={`${code}-${endAtNum}`}
+            // + prop เพิ่มเติมใดๆ ที่การ์ดนั้นอยากใช้ เช่น onConfirm, players, onSelect ฯลฯ
+            // players={alivePlayers}
+            // onConfirm={handleConfirm}
+            />
+        </>
     )
 }

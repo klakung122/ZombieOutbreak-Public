@@ -217,6 +217,27 @@ export function initSocket(server, options = {}) {
 
     // ====== Socket handlers ======
     io.on('connection', (socket) => {
+        socket.on('player:identify', async ({ token, playerId }) => {
+            const T = String(token || '').toUpperCase().trim()
+            if (!T || !Number.isInteger(playerId)) return
+
+            // ตรวจใน DB ว่าผู้เล่นอยู่ในเกมนี้จริง
+            const [[row]] = await pool.query(`
+      SELECT gp.id, r.code AS role_code
+      FROM game_players gp
+      JOIN games g ON g.id=gp.game_id
+      LEFT JOIN roles r ON r.id=gp.role_id
+      WHERE gp.id=? AND g.name=? LIMIT 1
+    `, [playerId, T])
+            if (!row) return
+
+            // เข้าห้อง per-role (รองรับหลายคน)
+            const role = String(row.role_code || '').toUpperCase()
+            socket.join(`${T}:role:${role}`)
+            // ถ้าจะรองรับ alias ให้ join ห้อง alias ด้วยก็ได้ เช่น
+            if (role === 'ALPHA' || role === 'ALPHA_ZOMBIE') socket.join(`${T}:role:ZOMBIE`)
+        })
+
         // join room
         socket.on('room:join', (raw) => {
             const token = String(raw || '').toUpperCase().trim()

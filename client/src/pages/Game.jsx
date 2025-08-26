@@ -377,7 +377,13 @@ function Game({ token }) {
             )}
 
             {gameStatus === 'game' && phase === 'night' && (
-                <NightDirector token={token} phase={phase} getNowMs={nowMs} />
+                <NightDirector
+                    token={token}
+                    phase={phase}
+                    getNowMs={nowMs}
+                    myRole={info?.role_code}
+                    isAlive={Number(info?.is_alive) === 1}
+                />
             )}
 
             <ModalWrapper isOpen={Popup} onClose={closePopup}>
