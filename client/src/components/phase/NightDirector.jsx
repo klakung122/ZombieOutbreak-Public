@@ -2,7 +2,7 @@
 import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react'
 import { socket } from '../../socket'
 import RoleCardByCode from './RoleCardByCode'
-import { playRoleCue } from '../../utils/sfx'
+import { playRoleSfx } from '../../utils/sfx'
 
 export default function NightDirector({ token, phase, getNowMs, myRole, isAlive = true, players = [], meId, }) {
     const safeNowMs = useCallback(() => {
@@ -48,7 +48,7 @@ export default function NightDirector({ token, phase, getNowMs, myRole, isAlive 
             setOpen(isAlive && isAudience(roleCode))
             const sig = `${String(roleCode || '').toUpperCase()}:${Number(endAt) || 0}`
             if (sig !== lastBeginSigRef.current) {
-                playRoleCue(roleCode, 'wake')
+                playRoleSfx(roleCode, 'wake')
                 lastBeginSigRef.current = sig
                 lastSleepSigRef.current = null
             }
@@ -73,7 +73,7 @@ export default function NightDirector({ token, phase, getNowMs, myRole, isAlive 
             if (type !== 'sleep') return
             const sig = `${String(roleCode || '').toUpperCase()}:${Number(roleEndAt) || 0}:sleep`
             if (sig !== lastSleepSigRef.current) {
-                playRoleCue(roleCode, 'sleep')
+                playRoleSfx(roleCode, 'sleep')
                 lastSleepSigRef.current = sig
             }
         }

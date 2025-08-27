@@ -6,7 +6,7 @@ import ModalWrapper from '../components/ModalWrapper'
 import { socket } from '../socket'
 import { CountdownCircleTimer } from "react-countdown-circle-timer"
 import NightDirector from '../components/phase/NightDirector'
-import { playSfx } from '../utils/sfx'
+import { playSfx, playMorningSummary, playRoleSfx } from '../utils/sfx'
 
 const API_BASE = import.meta.env.VITE_API_BASE
 
@@ -26,23 +26,34 @@ function Game({ token }) {
     const isReady = !!info?.is_ready
     const isHost = info?.is_host === 1 || session?.isHost === true
 
-    // ---- NEW: สถานะ "ทุกคนพร้อม" + นับถอยหลัง ----
-    const [allReady, setAllReady] = useState(false);
+    // Ready + countdown
+    const [allReady, setAllReady] = useState(false)
     const [countdownEndAt, setCountdownEndAt] = useState(null)
     const [countdownKey, setCountdownKey] = useState(0)
-    const TOTAL_SECONDS = 5;
-    const tsPlayersRef = useRef(0);
-    const tsCountdownRef = useRef(0);
+    const TOTAL_SECONDS = 5
+    const tsPlayersRef = useRef(0)
+    const tsCountdownRef = useRef(0)
+
+    // clock sync
     const offsetRef = useRef(0)
     const nowMs = () => Date.now() + offsetRef.current
     const [secTick, setSecTick] = useState(0)
-    const [phase, setPhase] = useState('night');
-    const [nightOverlay, setNightOverlay] = useState(false);
-    const nightTimerRef = useRef(null);
-    const nightShownRef = useRef(false);
+
+    // phase + overlays
+    const [phase, setPhase] = useState('night')
+    const [nightOverlay, setNightOverlay] = useState(false)
+    const nightTimerRef = useRef(null)
+    const nightShownRef = useRef(false)
+
     const [currentDay, setCurrentDay] = useState(1)
     const [dayOverlay, setDayOverlay] = useState(false)
     const dayTimerRef = useRef(null)
+    const dayShownRef = useRef(false)
+    const lastDayWakeTsRef = useRef(0)
+    const morningPlayingRef = useRef(false)
+
+    const daySfxPlayedRef = useRef(false) // กันเสียงตอนเช้าซ้ำ
+
     const [players, setPlayers] = useState([])
 
     const loadPlayers = useCallback(async () => {
@@ -50,7 +61,6 @@ function Game({ token }) {
             const { data } = await axios.get(`${API_BASE}/api/games/${token}/players`)
             if (data?.ok) {
                 setPlayers(data.players || [])
-                // ถ้ายังใช้ allReady ที่นี่อยู่ ก็สามารถอัปเดตจาก data.summary ได้
                 setAllReady(Boolean(data?.summary?.allReady))
             }
         } catch { }
@@ -58,33 +68,31 @@ function Game({ token }) {
 
     useEffect(() => { loadPlayers() }, [loadPlayers])
 
-    useEffect(() => () => clearTimeout(dayTimerRef.current), [])
-
     const showDayOverlay = useCallback(() => {
+        if (dayShownRef.current) return
+        dayShownRef.current = true
         setDayOverlay(true)
-        playSfx('wake')
+        playSfx('wake', { group: 'system', onceKey: 'wake' })
         clearTimeout(dayTimerRef.current)
         dayTimerRef.current = setTimeout(() => setDayOverlay(false), 5000)
     }, [])
+    useEffect(() => () => clearTimeout(dayTimerRef.current), [])
 
     const showNightOverlay = useCallback(() => {
-        if (nightShownRef.current) return; // ไม่โชว์ซ้ำรัว ๆ
-        nightShownRef.current = true;
-        setNightOverlay(true);
+        if (nightShownRef.current) return
+        nightShownRef.current = true
+        setNightOverlay(true)
         playSfx('sleep')
-        clearTimeout(nightTimerRef.current);
-        nightTimerRef.current = setTimeout(() => {
-            setNightOverlay(false);
-        }, 5000);
-    }, []);
-
-    useEffect(() => () => clearTimeout(nightTimerRef.current), []);
+        clearTimeout(nightTimerRef.current)
+        nightTimerRef.current = setTimeout(() => setNightOverlay(false), 5000)
+    }, [])
+    useEffect(() => () => clearTimeout(nightTimerRef.current), [])
 
     useEffect(() => {
         if (phase === 'day') {
-            nightShownRef.current = false;
+            nightShownRef.current = false
         }
-    }, [phase]);
+    }, [phase])
 
     const fetchStatus = useCallback(async () => {
         try {
@@ -96,9 +104,9 @@ function Game({ token }) {
             }
         } catch { }
     }, [token])
-
     useEffect(() => { fetchStatus() }, [fetchStatus])
 
+    // align tick
     useEffect(() => {
         if (!countdownEndAt) return
         let t1, t2
@@ -120,8 +128,8 @@ function Game({ token }) {
 
     const libRemainRef = useRef(null)
     const lastResyncRef = useRef(0)
-    const RESYNC_THRESHOLD = 1.25;
-    const RESYNC_COOLDOWN_MS = 4000;
+    const RESYNC_THRESHOLD = 1.25
+    const RESYNC_COOLDOWN_MS = 4000
 
     useEffect(() => {
         if (!countdownEndAt) return
@@ -131,36 +139,31 @@ function Game({ token }) {
             const drift = Math.abs(internal - displaySecs)
             const now = performance.now()
             if (!document.hidden && drift > RESYNC_THRESHOLD && now - lastResyncRef.current > RESYNC_COOLDOWN_MS) {
-                setCountdownKey(k => k + 1)      // remount วง “นาน ๆ ครั้ง” เท่านั้น
+                setCountdownKey(k => k + 1)
                 lastResyncRef.current = now
             }
         }, 1000)
         return () => clearInterval(id)
     }, [countdownEndAt, displaySecs])
 
+    // clock sync with server
     useEffect(() => {
         let mounted = true
-
         const sample = () => {
             const t0 = Date.now()
             socket.emit('time:ping', t0)
         }
-
         const onPong = ({ t0, serverNow }) => {
             const t1 = Date.now()
             const rtt = t1 - t0
-            // ประมาณ server time ตอน "กลางทาง" เพื่อลดผลกระทบ latency
             const clientMid = t0 + rtt / 2
             const offset = serverNow - clientMid
             if (!mounted) return
-            // ใช้ EMA ทำให้ค่า offset นิ่งขึ้น
             offsetRef.current = offset * 0.2 + offsetRef.current * 0.8
         }
-
         socket.on('time:pong', onPong)
-        const id = setInterval(sample, 2000) // ping ทุก 2s
+        const id = setInterval(sample, 2000)
         sample()
-
         return () => {
             mounted = false
             socket.off('time:pong', onPong)
@@ -176,14 +179,11 @@ function Game({ token }) {
             if (!sameRoom(t)) return
             if (typeof ts === 'number' && ts < tsCountdownRef.current) return
             tsCountdownRef.current = ts ?? Date.now()
-
-            // seed offset จาก serverNow เพื่อลด drift ตอนเริ่ม
             if (typeof serverNow === 'number') {
                 const mid = Date.now()
                 const seedOffset = serverNow - mid
                 offsetRef.current = seedOffset * 0.5 + offsetRef.current * 0.5
             }
-
             setCountdownEndAt(endAt)
             setCountdownKey(k => k + 1)
         }
@@ -192,7 +192,6 @@ function Game({ token }) {
             if (!sameRoom(t)) return
             if (typeof ts === 'number' && ts < tsCountdownRef.current) return
             tsCountdownRef.current = ts ?? Date.now()
-
             setCountdownEndAt(null)
             setCountdownKey(k => k + 1)
         }
@@ -206,20 +205,17 @@ function Game({ token }) {
     }, [token])
 
     useEffect(() => {
-        const sync = () => socket.emit('countdown:query', token.toUpperCase());
-        sync();
-
-        const onConnect = () => sync();
-        socket.on('connect', onConnect);
-
-        const onVis = () => { if (document.visibilityState === 'visible') sync(); };
-        document.addEventListener('visibilitychange', onVis);
-
+        const sync = () => socket.emit('countdown:query', token.toUpperCase())
+        sync()
+        const onConnect = () => sync()
+        socket.on('connect', onConnect)
+        const onVis = () => { if (document.visibilityState === 'visible') sync() }
+        document.addEventListener('visibilitychange', onVis)
         return () => {
-            socket.off('connect', onConnect);
-            document.removeEventListener('visibilitychange', onVis);
-        };
-    }, [token]);
+            socket.off('connect', onConnect)
+            document.removeEventListener('visibilitychange', onVis)
+        }
+    }, [token])
 
     const refresh = useCallback(async () => {
         if (!playerId) return
@@ -235,7 +231,6 @@ function Game({ token }) {
         }
     }, [token, playerId])
 
-    // NEW: เช็กว่าทุกคนพร้อมหรือยัง (ดึงรายชื่อผู้เล่นทั้งหมด)
     const checkAllReady = useCallback(async () => {
         try {
             const { data } = await axios.get(`${API_BASE}/api/games/${token}/players`)
@@ -245,11 +240,9 @@ function Game({ token }) {
         }
     }, [token])
 
-    // โหลดครั้งแรก/เมื่อ token หรือ playerId เปลี่ยน
     useEffect(() => { refresh(); checkAllReady() }, [refresh, checkAllReady])
 
-    // รีโหลดเมื่อมีสัญญาณจากเซิร์ฟเวอร์
-    // players/update & game/started
+    // socket room listeners (players/update, game/started, phase, day:wake)
     useEffect(() => {
         const sameRoom = (t) => String(t || '').toUpperCase() === token.toUpperCase()
 
@@ -276,6 +269,7 @@ function Game({ token }) {
             setGameStatus('game')
             setPhase('night')
             nightShownRef.current = false
+            daySfxPlayedRef.current = false
             setAllReady(false)
             setCountdownEndAt(null)
             setCountdownKey(k => k + 1)
@@ -283,62 +277,91 @@ function Game({ token }) {
             refresh()
         }
 
-        // ✅ ฟังการเปลี่ยน phase จากเซิร์ฟเวอร์
         const onPhaseStarted = (msg) => {
             if (!sameRoom(msg?.token)) return
             const p = msg?.phase
             setPhase(p)
 
-            // รีเซ็ตตัวจับเวลา client-side (ถ้ามีใช้อยู่) ทุกครั้งที่เปลี่ยนเฟส
+            // reset any client countdown UI
             setCountdownEndAt(null)
             setCountdownKey(k => k + 1)
 
             if (p === 'night') {
-                // เริ่มกลางคืนใหม่
+                // entering night
                 nightShownRef.current = false
+                dayShownRef.current = false
+                daySfxPlayedRef.current = false
                 showNightOverlay()
             } else if (p === 'day') {
+                // DO NOT show day overlay here; wait for day:wake summary
                 setNightOverlay(false)
-                showDayOverlay()   // ← เอา // ออกให้เรียกจริง
+                // prepare to allow overlay to show on day:wake
+                dayShownRef.current = false
             }
         }
 
-        // (ออปชัน) ถ้ามีอีเวนต์เฉพาะเพื่อโชว์ "ทุกคนลืมตา"
-        const onDayWake = (msg) => {
-            if (!sameRoom(msg?.token)) return
-            showDayOverlay()   // ← เอา // ออกให้เรียกจริง
+        const onDayWake = async (msg) => {
+            if (String(msg?.token || '').toUpperCase() !== token.toUpperCase()) return
+            const ts = Number(msg?.ts || 0)
+            if (ts && ts <= lastDayWakeTsRef.current) return   // กันซ้ำ frame เดิม
+            lastDayWakeTsRef.current = ts
+
+            if (morningPlayingRef.current) return               // กันซ้อนคิว
+            morningPlayingRef.current = true
+            try {
+                const s = msg?.summary || {}
+                await playMorningSummary({ infected: !!s.infected, dead: !!s.dead }) // 🔊 infected -> dead
+            } finally {
+                morningPlayingRef.current = false
+            }
+
+            // overlay ใช้ของเดิมได้ (มี dayShownRef กันซ้ำ)
+            dayShownRef.current = false
+            showDayOverlay()
+        }
+
+        const onRoleAudio = ({ token: t, roleCode, type }) => {
+            if (!sameRoom(t)) return
+            // type: 'wake' | 'sleep'
+            playRoleSfx(roleCode, type)     // 🔊 DOCTOR_wake, POLICE_sleep, ฯลฯ
+        }
+        const onNightAudio = ({ token: t, type }) => {
+            if (!sameRoom(t)) return
+            if (type === 'sleep') playSfx('sleep', { group: 'system', onceKey: 'night-sleep', windowMs: 1000 })
         }
 
         socket.on('players:update', onPlayersUpdate)
         socket.on('game:started', onGameStarted)
         socket.on('phase:started', onPhaseStarted)
         socket.on('day:wake', onDayWake)
+        socket.on('role:audio', onRoleAudio)
+        socket.on('night:audio', onNightAudio)
 
         return () => {
             socket.off('players:update', onPlayersUpdate)
             socket.off('game:started', onGameStarted)
             socket.off('phase:started', onPhaseStarted)
             socket.off('day:wake', onDayWake)
+            socket.off('role:audio', onRoleAudio)
+            socket.off('night:audio', onNightAudio)
         }
     }, [token, refresh, checkAllReady, showNightOverlay, showDayOverlay, loadPlayers])
 
     const toggleReady = async () => {
-        if (!playerId) return;
+        if (!playerId) return
         try {
-            setLoading(true);
+            setLoading(true)
             await axios.patch(`${API_BASE}/api/games/${token}/players/${playerId}/ready`, {
                 ready: !isReady
-            });
-            // อัปเดตสถานะใน local state ทันทีให้ UI ตอบสนองเร็ว
-            setInfo(prev => prev ? { ...prev, is_ready: Number(!isReady) } : prev);
-            // อัปเดตภาพรวมความพร้อมทั้งห้อง
+            })
+            setInfo(prev => prev ? { ...prev, is_ready: Number(!isReady) } : prev)
             checkAllReady()
         } catch (e) {
-            alert(e?.response?.data?.error || 'เปลี่ยนสถานะไม่สำเร็จ');
+            alert(e?.response?.data?.error || 'เปลี่ยนสถานะไม่สำเร็จ')
         } finally {
-            setLoading(false);
+            setLoading(false)
         }
-    };
+    }
 
     const playerName = info?.player_name || session?.playerName || 'ผู้เล่น'
     const roleText = info?.role_name_th || info?.role_code || '— ยังไม่มีบทบาท —'
@@ -380,8 +403,8 @@ function Game({ token }) {
                 <CountdownCircleTimer
                     key={countdownKey}
                     isPlaying
-                    duration={TOTAL_SECONDS}              // ต้องตรงกับฝั่ง server
-                    initialRemainingTime={displaySecs}    // seed จากเวลา server (offset แล้ว)
+                    duration={TOTAL_SECONDS}
+                    initialRemainingTime={displaySecs}
                     size={170}
                     strokeWidth={12}
                     colors="#616161"

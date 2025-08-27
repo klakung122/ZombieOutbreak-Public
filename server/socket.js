@@ -22,32 +22,285 @@ export function initSocket(server, options = {}) {
     const INSPECTOR_EXTRA_DELAY_MS = 5_000;
 
     const setRoomState = (token, patch) => {
-        const s = rooms.get(token) || {};
-        const ns = { ...s, ...patch };
-        rooms.set(token, ns);
-        return ns;
-    };
-    const clearRoomTimer = (token) => {
-        const s = rooms.get(token);
-        if (s?.timer) clearTimeout(s.timer);
-        setRoomState(token, { timer: null });
-    };
+        const s = rooms.get(token) || {}
+        const ns = { ...s, ...patch }
+        rooms.set(token, ns)
+        return ns
+    }
 
-    function advanceNow(T, expectCode) {
-        const s = rooms.get(T)
-        if (!s) return
-        if (expectCode && String(s.roleCode).toUpperCase() !== String(expectCode).toUpperCase()) {
-            return // ป้องกันข้ามผิดบท
+    const clearRoomTimer = (token) => {
+        const s = rooms.get(token)
+        if (s?.timer) clearTimeout(s.timer)
+        setRoomState(token, { timer: null })
+    }
+
+    // คืนแรกของวันปัจจุบัน current_day
+    function baseOrderForDay(day) {
+        if (Number(day) === 1) return ['POLICE', 'DOCTOR', 'ALPHA']
+        return ['POLICE', 'INSPECTOR', 'HUNTER', 'DOCTOR', 'ALPHA']
+    }
+
+    // เซ็ต role codes ที่ยังมีชีวิต (อิงตาราง roles)
+    async function getAliveRoleCodesSet(conn, gameId) {
+        const [rows] = await conn.query(`
+    SELECT UPPER(r.code) AS code
+    FROM game_players gp
+    JOIN roles r ON r.id = gp.role_id
+    WHERE gp.game_id=? AND gp.is_alive=1
+  `, [gameId])
+        return new Set(rows.map(r => r.code))
+    }
+
+    // กระสุนรวมของ Hunter ที่ยังมีชีวิต
+    async function getHunterBulletsSum(conn, gameId) {
+        const [[row]] = await conn.query(`
+    SELECT COALESCE(SUM(gp.bullets_remaining),0) AS bullets
+    FROM game_players gp
+    JOIN roles r ON r.id = gp.role_id
+    WHERE gp.game_id=? AND gp.is_alive=1 AND UPPER(r.code)='HUNTER'
+  `, [gameId])
+        return Number(row?.bullets || 0)
+    }
+
+    // คืนก่อนหน้า (day-1, night) — เอา "บท" ของเป้าที่ถูกขังล่าสุดในคืนนั้น
+    async function getPrevNightJailedTargetRole(conn, gameId, dayNum) {
+        if (dayNum <= 1) return null
+        // หา phase ของคืนก่อนหน้า
+        const [[ph]] = await conn.query(`
+    SELECT id FROM phases
+     WHERE game_id=? AND day_number=? AND phase='night'
+     ORDER BY id DESC LIMIT 1
+  `, [gameId, dayNum - 1])
+        if (!ph) return null
+
+        // หาการขังในคืนนั้น (ล่าสุด)
+        const [[a]] = await conn.query(`
+    SELECT gp.role_id, UPPER(r.code) AS role_code
+    FROM actions ac
+    JOIN game_players gp ON gp.id = ac.target_player_id
+    JOIN roles r ON r.id = gp.role_id
+    WHERE ac.game_id=? AND ac.phase_id=? AND ac.action_type='JAIL'
+    ORDER BY ac.created_at DESC LIMIT 1
+  `, [gameId, ph.id])
+        return a?.role_code || null
+    }
+
+    // สร้างแผนบทสำหรับคืนนี้ โดยคัดกรองตามกฎด้านบน
+    async function buildNightPlanForGame(gameId, currentDay) {
+        const conn = await pool.getConnection()
+        try {
+            const base = baseOrderForDay(currentDay)
+            const aliveSet = await getAliveRoleCodesSet(conn, gameId)
+            let plan = base.filter(code => aliveSet.has(code))             // ตัดบทที่ไม่มีคนมีชีวิต
+
+            // Hunter: ไม่มีลูกปืน -> ข้าม
+            if (plan.includes('HUNTER')) {
+                const bullets = await getHunterBulletsSum(conn, gameId)
+                if (bullets <= 0) {
+                    plan = plan.filter(c => c !== 'HUNTER')
+                }
+            }
+
+            // คนถูกขังเมื่อคืน -> ข้าม "บทนั้น" ในคืนนี้ (เวอร์ชันง่าย: ข้ามทั้งบท)
+            // ถ้าต้องการข้ามเฉพาะตัวผู้เล่น ให้ “ไม่” ตัดบทที่นี่ แล้วไป filter ที่ layer action แทน
+            if (Number(currentDay) > 1) {
+                const jailedRoleLastNight = await getPrevNightJailedTargetRole(conn, gameId, currentDay)
+                if (jailedRoleLastNight) {
+                    // ข้ามเฉพาะบทที่มีความสามารถกลางคืน (ทั้ง 5 บทนี้)
+                    const nightAbility = new Set(['POLICE', 'INSPECTOR', 'HUNTER', 'DOCTOR', 'ALPHA'])
+                    if (nightAbility.has(jailedRoleLastNight)) {
+                        plan = plan.filter(code => code !== jailedRoleLastNight)
+                    }
+                }
+            }
+
+            return plan
+        } finally {
+            conn.release()
         }
-        clearRoomTimer(T)
-        setRoomState(T, { idx: (s.idx || 0) + 1 })
-        if (typeof s.step === 'function') {
-            s.step().catch(() => {
-                clearRoomTimer(T)
-                setRoomState(T, { roleCode: null, endAt: null })
-                io.to(T).emit('role:cancel', { token: T, ts: nowMs() })
-            })
+    }
+
+
+    // นับซอมบี้ที่ยังมีชีวิต
+    async function getZombieAliveCount(conn, gameId) {
+        const [[row]] = await conn.query(`
+    SELECT COUNT(*) AS c
+    FROM game_players gp
+    JOIN roles r ON r.id = gp.role_id
+    WHERE gp.game_id=? AND gp.is_alive=1 AND r.is_zombie=1
+  `, [gameId])
+        return Number(row?.c || 0)
+    }
+
+    // map จำนวนซอมบี้ -> โอกาสติดเชื้อ (%)
+    function chanceFromZombieCount(z) {
+        if (z <= 1) return 100
+        if (z === 2) return 80
+        if (z === 3) return 60
+        if (z === 4) return 40
+        return 20 // 5+
+    }
+
+    // role id ของ INFECTED
+    async function getRoleIdByCode(conn, code) {
+        const [[r]] = await conn.query(`SELECT id FROM roles WHERE UPPER(code)=UPPER(?) LIMIT 1`, [code])
+        return r?.id || null
+    }
+
+    // คืนนี้ของวันปัจจุบัน
+    async function getThisNightPhaseId(conn, gameId, dayNum) {
+        const [[ph]] = await conn.query(`
+    SELECT id FROM phases
+     WHERE game_id=? AND day_number=? AND phase='night'
+     ORDER BY id DESC LIMIT 1
+  `, [gameId, dayNum])
+        return ph?.id || null
+    }
+
+    // มี PROTECT ใส่ target ในคืนนี้ไหม
+    async function isProtectedThisNight(conn, gameId, phaseId, targetId) {
+        const [[r]] = await conn.query(`
+    SELECT COUNT(*) AS c
+    FROM actions
+    WHERE game_id=? AND phase_id=? AND action_type='PROTECT' AND target_player_id=?
+  `, [gameId, phaseId, targetId])
+        return Number(r?.c || 0) > 0
+    }
+
+    // เป้าคือ Doctor หรือเปล่า (Doctor มีภูมิคุ้มกัน)
+    async function isTargetDoctor(conn, targetId) {
+        const [[r]] = await conn.query(`
+    SELECT r.is_immune_infection AS immune
+    FROM game_players gp
+    JOIN roles r ON r.id = gp.role_id
+    WHERE gp.id=? LIMIT 1
+  `, [targetId])
+        return Number(r?.immune || 0) === 1
+    }
+
+    async function resolveNight(token) {
+        const T = String(token).toUpperCase()
+        const conn = await pool.getConnection()
+        let summary = { infected: false, dead: false }
+
+        try {
+            await conn.beginTransaction()
+
+            const [[g]] = await conn.query(`
+      SELECT id, current_day, infection_mode_id, infection_percent
+      FROM games WHERE name=? LIMIT 1`, [T])
+            if (!g) { await conn.rollback(); return summary }
+
+            const gameId = g.id
+            const dayNum = Number(g.current_day || 1)
+            const [[ph]] = await conn.query(`
+      SELECT id FROM phases
+      WHERE game_id=? AND day_number=? AND phase='night'
+      ORDER BY id DESC LIMIT 1
+    `, [gameId, dayNum])
+            const phaseId = ph?.id
+            if (!phaseId) { await conn.rollback(); return summary }
+
+            // 1) หักกระสุน Hunter ที่ยิงคืนนี้
+            await conn.query(`
+      UPDATE game_players gp
+      JOIN (
+        SELECT DISTINCT actor_player_id AS id
+        FROM actions
+        WHERE game_id=? AND phase_id=? AND action_type='SHOOT'
+      ) shooter ON shooter.id = gp.id
+      SET gp.bullets_remaining = GREATEST(gp.bullets_remaining - 1, 0)
+    `, [gameId, phaseId])
+
+            // 2) สรุป BITE
+            const [bites] = await conn.query(`
+      SELECT a.id AS action_id, a.actor_player_id, a.target_player_id
+      FROM actions a
+      WHERE a.game_id=? AND a.phase_id=? AND a.action_type='BITE'
+    `, [gameId, phaseId])
+
+            const infectedRoleId = await getRoleIdByCode(conn, 'INFECTED')
+            let infectedAny = false
+
+            // โอกาสติดเชื้อ (effective)
+            let effectivePercent
+            if (Number(g.infection_mode_id) === 1) {
+                const z = await getZombieAliveCount(conn, gameId)
+                effectivePercent = chanceFromZombieCount(z)
+            } else {
+                effectivePercent = Number(g.infection_percent || 0)
+            }
+
+            for (const b of bites) {
+                const actionId = b.action_id
+                const targetId = b.target_player_id
+
+                const immune = await isProtectedThisNight(conn, gameId, phaseId, targetId)
+                    || await isTargetDoctor(conn, targetId)
+
+                if (immune) {
+                    await conn.query(`
+          INSERT INTO action_results (action_id, result, notes)
+          VALUES (?, 'IMMUNE', 'protected or doctor')
+          ON DUPLICATE KEY UPDATE result='IMMUNE', notes='protected or doctor'
+        `, [actionId])
+                    continue
+                }
+
+                const roll = Math.floor(Math.random() * 100) + 1 // 1..100
+                if (roll <= effectivePercent && infectedRoleId) {
+                    await conn.query(`
+          UPDATE game_players gp
+          SET gp.role_id = ?
+          WHERE gp.id=? AND gp.is_alive=1
+        `, [infectedRoleId, targetId])
+                    await conn.query(`
+          INSERT INTO action_results (action_id, result, notes)
+          VALUES (?, 'SUCCESS', CONCAT('roll=',?))
+          ON DUPLICATE KEY UPDATE result='SUCCESS', notes=CONCAT('roll=',?)
+        `, [actionId, roll, roll])
+                    infectedAny = true
+                } else if (roll <= effectivePercent && !infectedRoleId) {
+                    await conn.query(`
+          INSERT INTO action_results (action_id, result, notes)
+          VALUES (?, 'FAIL', 'missing INFECTED role')
+          ON DUPLICATE KEY UPDATE result='FAIL', notes='missing INFECTED role'
+        `, [actionId])
+                } else {
+                    await conn.query(`
+          INSERT INTO action_results (action_id, result, notes)
+          VALUES (?, 'FAIL', CONCAT('roll=',?))
+          ON DUPLICATE KEY UPDATE result='FAIL', notes=CONCAT('roll=',?)
+        `, [actionId, roll, roll])
+                }
+            }
+
+            // 3) infection_mode แบบเปอร์เซนต์ → อัปเดตเปอร์เซนต์ใหม่ตามจำนวนซอมบี้ (ใช้รอบถัดไป)
+            if (Number(g.infection_mode_id) !== 1) {
+                const z2 = await getZombieAliveCount(conn, gameId)
+                const nextPercent = chanceFromZombieCount(z2)
+                await conn.query(`UPDATE games SET infection_percent=? WHERE id=?`, [nextPercent, gameId])
+            }
+
+            // 4) ถ้ามีตาราง deaths และบันทึกการตายคืนนี้ไว้ ก็อ่านเพื่อสรุป
+            let deadAny = false
+            try {
+                const [[drow]] = await conn.query(
+                    `SELECT COUNT(*) AS c FROM deaths WHERE game_id=? AND phase_id=?`, [gameId, phaseId]
+                )
+                deadAny = Number(drow?.c || 0) > 0
+            } catch { /* ถ้าไม่มีตาราง deaths ให้ปล่อยไว้ที่ false */ }
+
+            await conn.commit()
+            summary = { infected: infectedAny, dead: deadAny }
+        } catch (e) {
+            try { await conn.rollback() } catch { }
+            console.error('resolveNight error:', e)
+        } finally {
+            conn.release()
         }
+
+        return summary
     }
 
     // ====== Utilities (DB) ======
@@ -103,31 +356,32 @@ export function initSocket(server, options = {}) {
         return Number(r?.c || 0);
     }
 
-    // ✅ ตัวนี้ห้ามซ้ำ: JOIN roles เพื่อเอา role_code ที่ยังมีชีวิต
-    async function getAliveRoleCodes(gameId) {
-        const [rows] = await pool.query(
-            `
-      SELECT r.code AS role_code
-      FROM game_players gp
-      JOIN roles r ON r.id = gp.role_id
-      WHERE gp.game_id=? AND gp.is_alive=1
-      `,
-            [gameId]
-        )
-        return new Set(rows.map((r) => String(r.role_code || '').toUpperCase()))
-    }
-
-    function buildOrder(day) {
-        const base = ['POLICE', 'INSPECTOR', 'HUNTER', 'DOCTOR', 'ALPHA'];
-        return Number(day) === 1 ? base.filter(c => c !== 'INSPECTOR' && c !== 'HUNTER') : base;
-    }
-
     function beginRole(token, roleCode, durationMs) {
         clearRoomTimer(token);
         const endAt = nowMs() + durationMs;
         setRoomState(token, { roleCode, endAt });
+        io.to(token).emit('role:audio', { token, roleCode, type: 'wake', ts: nowMs() });
         io.to(token).emit('role:begin', { token, roleCode, endAt, serverNow: nowMs(), ts: nowMs() });
         return endAt;
+    }
+
+    async function finishNight(token) {
+        const T = String(token).toUpperCase()
+        const s = rooms.get(T) || {}
+        if (s.finishing) return
+
+        clearRoomTimer(T)
+        setRoomState(T, { finishing: true, roleCode: null, endAt: null, plan: null, idx: 0 })
+
+        // แจ้งจบ sequence คืน (emit ครั้งเดียวที่นี่)
+        io.to(T).emit('night:sequence:done', { token: T, ts: nowMs() })
+
+        try {
+            const summary = await resolveNight(T)     // ✅ สรุปผล
+            await endNightStartDay(T, summary)        // ✅ flip → day + broadcast
+        } finally {
+            setRoomState(T, { finishing: false })
+        }
     }
 
     async function internalAdvance(token) {
@@ -157,16 +411,7 @@ export function initSocket(server, options = {}) {
         }
 
         if (idx >= plan.length) {
-            // จบลำดับคืนนี้
-            clearRoomTimer(T);
-            setRoomState(T, { roleCode: null, endAt: null, plan: null, idx: 0 });
-            io.to(T).emit('night:sequence:done', { token: T, ts: nowMs() });
-
-            // ไปกลางวันทันที
-            if (typeof endNightStartDay === 'function') {
-                await endNightStartDay(T);
-            }
-            return;
+            return await finishNight(T)   // ← จบคืนผ่านทางเดียว
         }
 
         // เริ่มบท idx ปัจจุบัน
@@ -243,55 +488,50 @@ export function initSocket(server, options = {}) {
         }
     };
 
-    // ===== ปิดคืน -> เปิดกลางวัน (วันเดิม) =====
-    async function endNightStartDay(token) {
+    // ปิดคืน > เปิดกลางวัน (วันเดิม) + broadcast
+    async function endNightStartDay(token, summary = {}) {
         const T = String(token).toUpperCase()
         const conn = await pool.getConnection()
         try {
             await conn.beginTransaction()
 
             const [[g]] = await conn.query(
-                'SELECT id, current_day FROM games WHERE name=? LIMIT 1',
-                [T]
+                'SELECT id, current_day FROM games WHERE name=? LIMIT 1', [T]
             )
             if (!g) { await conn.rollback(); return }
             const gameId = g.id
             const dayNum = Number(g.current_day || 1)
 
-            // ปิดคืน (แถวคืนนี้)
-            await conn.query(
-                `UPDATE phases
-         SET ended_at = NOW()
-       WHERE game_id=? AND day_number=? AND phase='night' AND ended_at IS NULL`,
-                [gameId, dayNum]
-            )
+            await conn.query(`
+      UPDATE phases SET ended_at = NOW()
+      WHERE game_id=? AND day_number=? AND phase='night' AND ended_at IS NULL
+    `, [gameId, dayNum])
 
-            // เปิดกลางวัน (วันเดิม)
-            await conn.query(
-                `INSERT INTO phases (game_id, day_number, phase, started_at)
-         VALUES (?, ?, 'day', NOW())
-       ON DUPLICATE KEY UPDATE
-         started_at = COALESCE(started_at, VALUES(started_at)),
-         ended_at   = NULL`,
-                [gameId, dayNum]
-            )
+            await conn.query(`
+      INSERT INTO phases (game_id, day_number, phase, started_at)
+      VALUES (?, ?, 'day', NOW())
+      ON DUPLICATE KEY UPDATE
+        started_at = COALESCE(started_at, VALUES(started_at)),
+        ended_at   = NULL
+    `, [gameId, dayNum])
 
-            // flip phase ปัจจุบัน
             await conn.query(`UPDATE games SET current_phase='day' WHERE id=?`, [gameId])
 
             await conn.commit()
 
-            // broadcast เปลี่ยนเฟส + โอเวอร์เลย์
             const ts = Date.now()
             io.to(T).emit('phase:started', {
-                token: T,
-                gameId,
-                dayNumber: dayNum,
-                phase: 'day',
-                startedAt: new Date().toISOString(),
-                ts
+                token: T, gameId, dayNumber: dayNum,
+                phase: 'day', startedAt: new Date().toISOString(), ts
             })
-            io.to(T).emit('day:wake', { token: T, ts })
+            io.to(T).emit('day:wake', {
+                token: T, ts,
+                summary: {
+                    infected: Boolean(summary?.infected),
+                    dead: Boolean(summary?.dead),
+                }
+            })
+            console.log('[emit] phase:started/day & day:wake', T, summary)
         } catch (e) {
             try { await conn.rollback() } catch { }
             console.error('endNightStartDay error:', e)
@@ -308,8 +548,12 @@ export function initSocket(server, options = {}) {
         const g = await getGameByToken(T);
         if (!g || g.current_phase !== 'night') return;
 
-        const plan = buildOrder(g.current_day);           // เก็บไว้ทั้งคืน
-        setRoomState(T, { plan, idx: 0, roleCode: null, endAt: null });
+        const plan = await buildNightPlanForGame(g.id, g.current_day)
+        setRoomState(T, { plan, idx: 0, roleCode: null, endAt: null })
+
+        if (plan.length === 0) {
+            return finishNight(T) // ไม่มีบทให้เล่น ก็สรุปคืนแล้วขึ้นกลางวันเลย
+        }
 
         // หน่วงก่อนเริ่มบทแรก
         const t = setTimeout(() => {
@@ -320,6 +564,7 @@ export function initSocket(server, options = {}) {
             });
         }, START_DELAY_MS);
         setRoomState(T, { timer: t });
+        io.to(T).emit('night:audio', { token: T, type: 'sleep', ts: nowMs() })
     }
 
     // ให้เรียกจากที่อื่นได้ (startGameInternal)
