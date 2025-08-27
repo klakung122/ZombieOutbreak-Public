@@ -1,9 +1,10 @@
 // NightDirector.jsx (server-driven, hardened)
-import React, { useEffect, useMemo, useState, useCallback } from 'react'
+import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react'
 import { socket } from '../../socket'
 import RoleCardByCode from './RoleCardByCode'
+import { playRoleCue } from '../../utils/sfx'
 
-export default function NightDirector({ token, phase, getNowMs, myRole, isAlive = true }) {
+export default function NightDirector({ token, phase, getNowMs, myRole, isAlive = true, players = [], meId, }) {
     const safeNowMs = useCallback(() => {
         try {
             const v = getNowMs ? getNowMs() : Date.now()
@@ -14,6 +15,8 @@ export default function NightDirector({ token, phase, getNowMs, myRole, isAlive 
     const [open, setOpen] = useState(false)
     const [roleCode, setRoleCode] = useState(null)
     const [roleEndAt, setRoleEndAt] = useState(null)
+    const lastBeginSigRef = useRef(null)
+    const lastSleepSigRef = useRef(null)
 
     const AUDIENCE = useMemo(() => ({
         POLICE: ['POLICE'],
@@ -43,22 +46,43 @@ export default function NightDirector({ token, phase, getNowMs, myRole, isAlive 
             setRoleEndAt(Number(endAt) || null)
             // โชว์เฉพาะคนที่เป็นบทนั้นและยังมีชีวิต
             setOpen(isAlive && isAudience(roleCode))
+            const sig = `${String(roleCode || '').toUpperCase()}:${Number(endAt) || 0}`
+            if (sig !== lastBeginSigRef.current) {
+                playRoleCue(roleCode, 'wake')
+                lastBeginSigRef.current = sig
+                lastSleepSigRef.current = null
+            }
         }
 
         const onCancel = ({ token: t }) => {
             if (!sameRoom(t)) return
             setOpen(false); setRoleCode(null); setRoleEndAt(null)
+            lastBeginSigRef.current = null
+            lastSleepSigRef.current = null
         }
 
         const onNone = ({ token: t }) => {
             if (!sameRoom(t)) return
             setOpen(false); setRoleCode(null); setRoleEndAt(null)
+            lastBeginSigRef.current = null
+            lastSleepSigRef.current = null
+        }
+
+        const onRoleAudio = ({ token: t, roleCode, type }) => {
+            if (!sameRoom(t)) return
+            if (type !== 'sleep') return
+            const sig = `${String(roleCode || '').toUpperCase()}:${Number(roleEndAt) || 0}:sleep`
+            if (sig !== lastSleepSigRef.current) {
+                playRoleCue(roleCode, 'sleep')
+                lastSleepSigRef.current = sig
+            }
         }
 
         socket.on('role:begin', onBegin)
         socket.on('role:cancel', onCancel)
         socket.on('night:sequence:done', onCancel)
         socket.on('role:none', onNone)
+        socket.on('role:audio', onRoleAudio)
 
         const T = String(token || '').toUpperCase()
         if (T) {
@@ -86,6 +110,7 @@ export default function NightDirector({ token, phase, getNowMs, myRole, isAlive 
             socket.off('role:cancel', onCancel)
             socket.off('night:sequence:done', onCancel)
             socket.off('role:none', onNone)
+            socket.off('role:audio', onRoleAudio)
             socket.off('connect', onConnect)
             document.removeEventListener('visibilitychange', onVis)
         }
@@ -96,6 +121,8 @@ export default function NightDirector({ token, phase, getNowMs, myRole, isAlive 
     useEffect(() => {
         if (phase !== 'night') {
             setOpen(false); setRoleCode(null); setRoleEndAt(null)
+            lastBeginSigRef.current = null
+            lastSleepSigRef.current = null
         }
     }, [phase])
 
@@ -112,13 +139,13 @@ export default function NightDirector({ token, phase, getNowMs, myRole, isAlive 
     return (
         <>
             <RoleCardByCode
+                token={token}
                 code={code}
                 remain={remain}
                 endAtNum={endAtNum}
                 timerKey={`${code}-${endAtNum}`}
-            // + prop เพิ่มเติมใดๆ ที่การ์ดนั้นอยากใช้ เช่น onConfirm, players, onSelect ฯลฯ
-            // players={alivePlayers}
-            // onConfirm={handleConfirm}
+                players={players}
+                meId={meId}
             />
         </>
     )

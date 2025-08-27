@@ -6,6 +6,7 @@ import ModalWrapper from '../components/ModalWrapper'
 import { socket } from '../socket'
 import { CountdownCircleTimer } from "react-countdown-circle-timer"
 import NightDirector from '../components/phase/NightDirector'
+import { playSfx } from '../utils/sfx'
 
 const API_BASE = import.meta.env.VITE_API_BASE
 
@@ -42,11 +43,26 @@ function Game({ token }) {
     const [currentDay, setCurrentDay] = useState(1)
     const [dayOverlay, setDayOverlay] = useState(false)
     const dayTimerRef = useRef(null)
+    const [players, setPlayers] = useState([])
+
+    const loadPlayers = useCallback(async () => {
+        try {
+            const { data } = await axios.get(`${API_BASE}/api/games/${token}/players`)
+            if (data?.ok) {
+                setPlayers(data.players || [])
+                // ถ้ายังใช้ allReady ที่นี่อยู่ ก็สามารถอัปเดตจาก data.summary ได้
+                setAllReady(Boolean(data?.summary?.allReady))
+            }
+        } catch { }
+    }, [token])
+
+    useEffect(() => { loadPlayers() }, [loadPlayers])
 
     useEffect(() => () => clearTimeout(dayTimerRef.current), [])
 
     const showDayOverlay = useCallback(() => {
         setDayOverlay(true)
+        playSfx('wake')
         clearTimeout(dayTimerRef.current)
         dayTimerRef.current = setTimeout(() => setDayOverlay(false), 5000)
     }, [])
@@ -55,6 +71,7 @@ function Game({ token }) {
         if (nightShownRef.current) return; // ไม่โชว์ซ้ำรัว ๆ
         nightShownRef.current = true;
         setNightOverlay(true);
+        playSfx('sleep')
         clearTimeout(nightTimerRef.current);
         nightTimerRef.current = setTimeout(() => {
             setNightOverlay(false);
@@ -248,9 +265,10 @@ function Game({ token }) {
                     : prev
                 )
                 checkAllReady()
+                loadPlayers()
                 return
             }
-            Promise.all([refresh(), checkAllReady()])
+            Promise.all([refresh(), checkAllReady(), loadPlayers()])
         }
 
         const onGameStarted = (msg) => {
@@ -302,7 +320,7 @@ function Game({ token }) {
             socket.off('phase:started', onPhaseStarted)
             socket.off('day:wake', onDayWake)
         }
-    }, [token, refresh, checkAllReady, showNightOverlay, showDayOverlay])
+    }, [token, refresh, checkAllReady, showNightOverlay, showDayOverlay, loadPlayers])
 
     const toggleReady = async () => {
         if (!playerId) return;
@@ -325,6 +343,7 @@ function Game({ token }) {
     const playerName = info?.player_name || session?.playerName || 'ผู้เล่น'
     const roleText = info?.role_name_th || info?.role_code || '— ยังไม่มีบทบาท —'
     const ability = info?.role_description || '-'
+    const selfId = info?.id ?? session?.playerId ?? null
 
     return (
         <div className='add'>
@@ -383,6 +402,8 @@ function Game({ token }) {
                     getNowMs={nowMs}
                     myRole={info?.role_code}
                     isAlive={Number(info?.is_alive) === 1}
+                    players={players}
+                    meId={selfId}
                 />
             )}
 

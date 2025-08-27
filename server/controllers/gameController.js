@@ -375,22 +375,47 @@ export const pendingGame = async (req, res) => {
         const uniqueCodes = [...new Set(roleCodes)];
 
         const [roleRows] = await conn.query(
-            `SELECT id, code FROM roles WHERE code IN (${uniqueCodes.map(() => '?').join(',')})`,
+            `SELECT id, code, team_id, undetectable_as_human
+     FROM roles
+    WHERE code IN (${uniqueCodes.map(() => '?').join(',')})`,
             uniqueCodes
-        );
+        )
 
-        const codeToId = new Map(roleRows.map(r => [r.code, r.id]));
-        const missingCodes = uniqueCodes.filter(c => !codeToId.has(c));
+        const codeToMeta = new Map(
+            roleRows.map(r => [
+                r.code,
+                { id: r.id, teamId: Number(r.team_id), undetect: Number(r.undetectable_as_human) === 1 }
+            ])
+        )
+
+        const missingCodes = uniqueCodes.filter(c => !codeToMeta.has(c))
         if (missingCodes.length) {
-            await conn.rollback();
-            return res.status(500).json({ ok: false, error: 'ไม่พบ role codes: ' + missingCodes.join(', ') });
+            await conn.rollback()
+            return res.status(500).json({ ok: false, error: 'ไม่พบ role codes: ' + missingCodes.join(', ') })
         }
 
         shuffle(playerIds);
-        const roleIds = roleCodes.map(code => codeToId.get(code));
+        const roleIds = roleCodes.map(code => codeToMeta.get(code).id);
 
         for (let i = 0; i < playerIds.length; i++) {
-            await conn.query('UPDATE game_players SET role_id=? WHERE id=?', [roleIds[i], playerIds[i]]);
+            const pid = playerIds[i]
+            const code = roleCodes[i]                    // เช่น 'HUNTER','POLICE',...
+            const meta = codeToMeta.get(code)            // { id, teamId, undetect }
+            const rid = meta.id
+
+            // Hunter ได้กระสุน 1 นัด, ที่เหลือ 0
+            const bullets = (code === 'HUNTER') ? 1 : 0
+
+            // ค่าให้ Inspector เห็น “ดี/ไม่ดี”
+            // - ถ้า undetect = true (เช่นพวกที่ตั้งให้หลบเป็นชาวบ้าน) ⇒ ดี
+            // - teamId = 1 (Zombie) หรือ 3 (Madman) ⇒ ไม่ดี
+            // - อื่น ๆ ⇒ ดี
+            const inspectorIsGood = meta.undetect ? 1 : ((meta.teamId === 1 || meta.teamId === 3) ? 0 : 1)
+
+            await conn.query(
+                'UPDATE game_players SET role_id=?, bullets_remaining=?, inspector_is_good=? WHERE id=?',
+                [rid, bullets, inspectorIsGood, pid]
+            )
         }
 
         // รวมจำนวนต่อ role_id ของเกมนี้

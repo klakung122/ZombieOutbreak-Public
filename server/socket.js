@@ -16,16 +16,38 @@ export function initSocket(server, options = {}) {
     const rooms = new Map()
     const nowMs = () => Date.now()
 
+    const STEP_MS = 30_000;              // ระยะเวลาทำงานของบท (30 วิ)
+    const START_DELAY_MS = 7_000;        // หน่วงก่อนเริ่มคืน
+    const BETWEEN_ROLE_MS = 5_000;       // ดีเลย์ระหว่างบท
+    const INSPECTOR_EXTRA_DELAY_MS = 5_000;
+
     const setRoomState = (token, patch) => {
-        const s = rooms.get(token) || {}
-        const ns = { ...s, ...patch }
-        rooms.set(token, ns)
-        return ns
-    }
+        const s = rooms.get(token) || {};
+        const ns = { ...s, ...patch };
+        rooms.set(token, ns);
+        return ns;
+    };
     const clearRoomTimer = (token) => {
-        const s = rooms.get(token)
-        if (s?.timer) clearTimeout(s.timer)
-        setRoomState(token, { timer: null })
+        const s = rooms.get(token);
+        if (s?.timer) clearTimeout(s.timer);
+        setRoomState(token, { timer: null });
+    };
+
+    function advanceNow(T, expectCode) {
+        const s = rooms.get(T)
+        if (!s) return
+        if (expectCode && String(s.roleCode).toUpperCase() !== String(expectCode).toUpperCase()) {
+            return // ป้องกันข้ามผิดบท
+        }
+        clearRoomTimer(T)
+        setRoomState(T, { idx: (s.idx || 0) + 1 })
+        if (typeof s.step === 'function') {
+            s.step().catch(() => {
+                clearRoomTimer(T)
+                setRoomState(T, { roleCode: null, endAt: null })
+                io.to(T).emit('role:cancel', { token: T, ts: nowMs() })
+            })
+        }
     }
 
     // ====== Utilities (DB) ======
@@ -33,8 +55,52 @@ export function initSocket(server, options = {}) {
         const [rows] = await pool.query(
             'SELECT id, current_day, current_phase FROM games WHERE name=? LIMIT 1',
             [token]
+        );
+        return rows[0] || null;
+    }
+
+    function getActionTypeFromRole(roleCode) {
+        switch (String(roleCode).toUpperCase()) {
+            case 'POLICE': return 'JAIL';
+            case 'INSPECTOR': return 'INSPECT';
+            case 'HUNTER': return 'SHOOT';
+            case 'DOCTOR': return 'PROTECT';
+            case 'ALPHA': return 'BITE';
+            default: return null;
+        }
+    }
+
+    async function getNightPhaseId(conn, gameId, dayNum) {
+        const [[ph]] = await conn.query(
+            `SELECT id FROM phases
+     WHERE game_id=? AND day_number=? AND phase='night'
+     ORDER BY id DESC LIMIT 1`,
+            [gameId, dayNum]
+        );
+        return ph?.id || null;
+    }
+
+    async function countAliveActorsForRole(conn, gameId, roleCode) {
+        const [[r]] = await conn.query(
+            `SELECT COUNT(*) AS c
+       FROM game_players gp
+       JOIN roles r ON r.id = gp.role_id
+      WHERE gp.game_id=? AND gp.is_alive=1 AND UPPER(r.code)=UPPER(?)`,
+            [gameId, String(roleCode || '').toUpperCase()]
         )
-        return rows[0] || null
+        return Number(r?.c || 0)
+    }
+
+    async function countActionsThisNight(conn, gameId, phaseId, roleCode) {
+        const type = getActionTypeFromRole(roleCode);
+        if (!type) return 0;
+        const [[r]] = await conn.query(
+            `SELECT COUNT(*) AS c
+       FROM actions
+      WHERE game_id=? AND phase_id=? AND action_type=?`,
+            [gameId, phaseId, type]
+        );
+        return Number(r?.c || 0);
     }
 
     // ✅ ตัวนี้ห้ามซ้ำ: JOIN roles เพื่อเอา role_code ที่ยังมีชีวิต
@@ -52,23 +118,130 @@ export function initSocket(server, options = {}) {
     }
 
     function buildOrder(day) {
-        const base = ['POLICE', 'INSPECTOR', 'HUNTER', 'DOCTOR', 'ALPHA']
-        return Number(day) === 1 ? base.filter((c) => c !== 'INSPECTOR' && c !== 'HUNTER') : base
+        const base = ['POLICE', 'INSPECTOR', 'HUNTER', 'DOCTOR', 'ALPHA'];
+        return Number(day) === 1 ? base.filter(c => c !== 'INSPECTOR' && c !== 'HUNTER') : base;
     }
 
     function beginRole(token, roleCode, durationMs) {
-        clearRoomTimer(token)
-        const endAt = nowMs() + durationMs
-        setRoomState(token, { roleCode, endAt })
-        io.to(token).emit('role:begin', {
-            token,
-            roleCode,
-            endAt,
-            serverNow: nowMs(),
-            ts: nowMs(),
-        })
-        return endAt
+        clearRoomTimer(token);
+        const endAt = nowMs() + durationMs;
+        setRoomState(token, { roleCode, endAt });
+        io.to(token).emit('role:begin', { token, roleCode, endAt, serverNow: nowMs(), ts: nowMs() });
+        return endAt;
     }
+
+    async function internalAdvance(token) {
+        const T = String(token).toUpperCase();
+        const s = rooms.get(T) || {};
+        let { idx = 0, plan = [] } = s;
+
+        const g = await getGameByToken(T);
+        if (!g || g.current_phase !== 'night') {
+            clearRoomTimer(T);
+            setRoomState(T, { roleCode: null, endAt: null });
+            io.to(T).emit('role:cancel', { token: T, ts: nowMs() });
+            return;
+        }
+
+        // ข้ามบทที่ “ไม่มีคนมีชีวิตอยู่” ตอนนี้
+        const [freshRows] = await pool.query(
+            `SELECT UPPER(r.code) AS code
+       FROM game_players gp JOIN roles r ON r.id=gp.role_id
+      WHERE gp.game_id=? AND gp.is_alive=1`,
+            [g.id]
+        );
+        const aliveSet = new Set(freshRows.map(r => r.code));
+
+        while (idx < plan.length && !aliveSet.has(String(plan[idx]).toUpperCase())) {
+            idx++;
+        }
+
+        if (idx >= plan.length) {
+            // จบลำดับคืนนี้
+            clearRoomTimer(T);
+            setRoomState(T, { roleCode: null, endAt: null, plan: null, idx: 0 });
+            io.to(T).emit('night:sequence:done', { token: T, ts: nowMs() });
+
+            // ไปกลางวันทันที
+            if (typeof endNightStartDay === 'function') {
+                await endNightStartDay(T);
+            }
+            return;
+        }
+
+        // เริ่มบท idx ปัจจุบัน
+        const code = String(plan[idx]).toUpperCase();
+        setRoomState(T, { idx }); // sync idx
+        beginRole(T, code, STEP_MS);
+
+        // ตั้งเวลา default: หมดเวลา + เว้นช่วง 5 วิ ค่อยไปบทถัดไป
+        clearRoomTimer(T);
+        const timer = setTimeout(() => {
+            io.to(T).emit('role:audio', { token: T, roleCode: code, type: 'sleep', ts: nowMs() })
+
+            const s2 = rooms.get(T) || {};
+            setRoomState(T, { timer: null, roleCode: s2.roleCode, endAt: s2.endAt, plan: s2.plan, idx: idx + 1 });
+            internalAdvance(T).catch(() => {
+                clearRoomTimer(T);
+                setRoomState(T, { roleCode: null, endAt: null });
+                io.to(T).emit('role:cancel', { token: T, ts: nowMs() });
+            });
+        }, STEP_MS + BETWEEN_ROLE_MS);
+        setRoomState(T, { timer });
+    }
+
+    async function queueAdvanceAfterDelay(token, extraDelayMs = 0) {
+        const T = String(token).toUpperCase();
+        clearRoomTimer(T);
+        const s = rooms.get(T) || {};
+        if (s.roleCode) {
+            io.to(T).emit('role:audio', { token: T, roleCode: s.roleCode, type: 'sleep', ts: nowMs() })
+        }
+        const timer = setTimeout(() => {
+            const s2 = rooms.get(T) || {};
+            // ขยับ idx + ไปต่อ
+            setRoomState(T, { timer: null, idx: (s2.idx ?? 0) + 1 });
+            internalAdvance(T).catch(() => {
+                clearRoomTimer(T);
+                setRoomState(T, { roleCode: null, endAt: null });
+                io.to(T).emit('role:cancel', { token: T, ts: nowMs() });
+            });
+        }, BETWEEN_ROLE_MS + (extraDelayMs || 0));
+        setRoomState(T, { timer });
+    }
+
+    globalThis.tryAdvanceAfterAction = async ({ token, roleCode }) => {
+        const T = String(token || '').toUpperCase();
+        const s = rooms.get(T);
+        if (!s || String(s.roleCode).toUpperCase() !== String(roleCode).toUpperCase()) {
+            return; // ไม่ใช่บทที่กำลังทำงานอยู่
+        }
+
+        const g = await getGameByToken(T);
+        if (!g || g.current_phase !== 'night') return;
+
+        const conn = await pool.getConnection();
+        try {
+            const dayNum = Number(g.current_day || 1);
+            const phaseId = await getNightPhaseId(conn, g.id, dayNum);
+            if (!phaseId) return;
+
+            const alive = await countAliveActorsForRole(conn, g.id, roleCode);
+            const acted = await countActionsThisNight(conn, g.id, phaseId, roleCode);
+
+            // ถ้าบทนี้มี 0 คนอยู่ ก็ถือว่าพร้อมไปต่อทันที
+            const ready = (alive === 0) || (acted >= alive && alive > 0);
+            if (!ready) return;
+
+            // 🧠 เว้นช่วง 5 วิ ทุกบท
+            // 🔎 ถ้า Inspector กดยืนยันแล้ว → เพิ่มอีก 5 วิ
+            const extra = (String(roleCode).toUpperCase() === 'INSPECTOR') ? INSPECTOR_EXTRA_DELAY_MS : 0;
+
+            await queueAdvanceAfterDelay(T, extra);
+        } finally {
+            conn.release();
+        }
+    };
 
     // ===== ปิดคืน -> เปิดกลางวัน (วันเดิม) =====
     async function endNightStartDay(token) {
@@ -129,94 +302,41 @@ export function initSocket(server, options = {}) {
 
     // ===== Night sequence (server-driven) =====
     async function runNightInternal(token) {
-        const T = String(token).toUpperCase()
-        clearRoomTimer(T)
+        const T = String(token).toUpperCase();
+        clearRoomTimer(T);
 
-        const g = await getGameByToken(T)
-        if (!g || g.current_phase !== 'night') return
+        const g = await getGameByToken(T);
+        if (!g || g.current_phase !== 'night') return;
 
-        // ลำดับตายตัวของคืนนี้ (คืนแรกตัด INSPECTOR/HUNTER)
-        const BASE_ORDER = buildOrder(g.current_day) // ['POLICE','DOCTOR','ZOMBIE'] ในคืนแรก
+        const plan = buildOrder(g.current_day);           // เก็บไว้ทั้งคืน
+        setRoomState(T, { plan, idx: 0, roleCode: null, endAt: null });
 
-        // รองรับ alias (เช่น ZOMBIE กลุ่มนี้มีโค้ดจริงเป็น ALPHA)
-        const ALIASES = {
-            POLICE: ['POLICE'],
-            INSPECTOR: ['INSPECTOR'],
-            HUNTER: ['HUNTER'],
-            DOCTOR: ['DOCTOR'],
-            ZOMBIE: ['ZOMBIE', 'ALPHA', 'ALPHA_ZOMBIE'],
-        }
-        const hasAny = (group, aliveSet) => (ALIASES[group] || [group]).some(c => aliveSet.has(c))
-        const pickOne = (group, aliveSet) => (ALIASES[group] || [group]).find(c => aliveSet.has(c)) || null
-
-        const STEP_MS = 30_000
-        let idx = 0
-
-        // ✅ จบคืน: เคลียร์ state แล้ว flip เป็น day
-        const endNight = async () => {
-            clearRoomTimer(T)
-            setRoomState(T, { roleCode: null, endAt: null })
-            // (จะ emit night:sequence:done ด้วยก็ได้ ถ้าคลไคลเอนต์ยังฟังอยู่)
-            // io.to(T).emit('night:sequence:done', { token: T, ts: nowMs() })
-            await endNightStartDay(T) // <-- สำคัญ: เปลี่ยนเฟสเป็น day + emit "ทุกคนลืมตา"
-        }
-
-        const step = async () => {
-            const g2 = await getGameByToken(T)
-            if (!g2 || g2.current_phase !== 'night') {
-                clearRoomTimer(T)
-                setRoomState(T, { roleCode: null, endAt: null })
-                io.to(T).emit('role:cancel', { token: T, ts: nowMs() })
-                return
-            }
-
-            // ข้ามบทที่ไม่มีคนมีชีวิตในกลุ่มนั้น
-            const freshAlive = await getAliveRoleCodes(g2.id) // Set ของ role_code ยังมีชีวิต (เช่น POLICE, DOCTOR, ALPHA)
-            while (idx < BASE_ORDER.length && !hasAny(BASE_ORDER[idx], freshAlive)) {
-                idx++
-            }
-            if (idx >= BASE_ORDER.length) {
-                await endNight()
-                return
-            }
-
-            const group = BASE_ORDER[idx]
-            const codeToCall = pickOne(group, freshAlive) // โค้ดจริงที่จะ emit (เช่น 'ALPHA')
-            beginRole(T, codeToCall, STEP_MS)
-
-            setRoomState(T, {
-                timer: setTimeout(() => {
-                    idx++
-                    step().catch((e) => {
-                        clearRoomTimer(T)
-                        setRoomState(T, { roleCode: null, endAt: null })
-                        io.to(T).emit('role:cancel', { token: T, ts: nowMs() })
-                        console.error('night step error:', e)
-                    })
-                }, STEP_MS),
-            })
-        }
-
-        // หน่วง 7 วิก่อนบทแรก
-        setRoomState(T, {
-            timer: setTimeout(() => {
-                step().catch((e) => {
-                    clearRoomTimer(T)
-                    setRoomState(T, { roleCode: null, endAt: null })
-                    io.to(T).emit('role:cancel', { token: T, ts: nowMs() })
-                    console.error('night start error:', e)
-                })
-            }, 7000),
-        })
+        // หน่วงก่อนเริ่มบทแรก
+        const t = setTimeout(() => {
+            internalAdvance(T).catch(() => {
+                clearRoomTimer(T);
+                setRoomState(T, { roleCode: null, endAt: null });
+                io.to(T).emit('role:cancel', { token: T, ts: nowMs() });
+            });
+        }, START_DELAY_MS);
+        setRoomState(T, { timer: t });
     }
 
-    // เปิดไว้ให้เรียกจากที่อื่น เช่น startGameInternal
+    // ให้เรียกจากที่อื่นได้ (startGameInternal)
     globalThis.runNight = async (_ioIgnored, token) => {
-        await runNightInternal(token)
-    }
+        await runNightInternal(token);
+    };
 
     // ====== Socket handlers ======
     io.on('connection', (socket) => {
+        socket.on('role:advance', async ({ token, roleCode }) => {
+            try {
+                await globalThis.tryAdvanceAfterAction({ token, roleCode });
+            } catch (e) {
+                console.error('role:advance error', e);
+            }
+        });
+
         socket.on('player:identify', async ({ token, playerId }) => {
             const T = String(token || '').toUpperCase().trim()
             if (!T || !Number.isInteger(playerId)) return

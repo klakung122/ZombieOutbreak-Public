@@ -6,6 +6,11 @@ import path from 'path';
 import http from "http";
 import gameRoutes from './routes/games.js';
 import { initSocket } from './socket.js';
+import policeRoutes from './routes/police.js';
+import doctorRoutes from './routes/doctor.js';
+import alphaRoutes from './routes/alpha.js';
+import hunterRoutes from './routes/hunter.js';
+import inspectorRoutes from './routes/inspector.js';
 
 const app = express();
 const server = http.createServer(app);
@@ -17,6 +22,16 @@ app.set('io', io)
 app.use(cors({ origin: ['http://localhost:5173'], credentials: true }))
 
 app.use(express.json());
+
+app.use("/api/games", inspectorRoutes);
+
+app.use("/api/games", hunterRoutes);
+
+app.use("/api/games", alphaRoutes);
+
+app.use("/api/games", doctorRoutes);
+
+app.use("/api/games", policeRoutes);
 
 app.use("/api/games", gameRoutes);
 
