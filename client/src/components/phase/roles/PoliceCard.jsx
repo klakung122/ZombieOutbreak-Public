@@ -78,7 +78,7 @@ export default function PoliceCard({
                     icon: 'success',
                     title: 'บันทึกแล้ว',
                     text: `ขัง ${targetName} สำเร็จ`,
-                    timer: 1200,
+                    timer: 1000,
                     showConfirmButton: false,
                 })
             } else {

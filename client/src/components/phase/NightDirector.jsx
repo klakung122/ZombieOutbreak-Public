@@ -15,6 +15,7 @@ export default function NightDirector({ token, phase, getNowMs, myRole, isAlive 
     const [open, setOpen] = useState(false)
     const [roleCode, setRoleCode] = useState(null)
     const [roleEndAt, setRoleEndAt] = useState(null)
+    const [roleTick, setRoleTick] = useState(0)
     const lastBeginSigRef = useRef(null)
     const lastSleepSigRef = useRef(null)
 
@@ -75,6 +76,11 @@ export default function NightDirector({ token, phase, getNowMs, myRole, isAlive 
             if (sig !== lastSleepSigRef.current) {
                 playRoleSfx(roleCode, 'sleep')
                 lastSleepSigRef.current = sig
+                // ⬇️ ปิดหน้า role ทันทีเมื่อเสียง 'sleep' ดัง
+                setOpen(false)
+                // ถ้าต้องการปิดให้หายไปเลย (ไม่คงตัวจับเวลา) เคลียร์ state ด้วย:
+                setRoleCode(null)
+                setRoleEndAt(null)
             }
         }
 
@@ -126,18 +132,42 @@ export default function NightDirector({ token, phase, getNowMs, myRole, isAlive 
         }
     }, [phase])
 
-    if (!open) return null
-
     const endAtNum = Number(roleEndAt)
     const code = roleCode ? String(roleCode).toUpperCase() : ''
+
+    useEffect(() => {
+        if (!roleEndAt) return
+        // align กับวินาทีของ nowMs()
+        const align = () => {
+            const ms = 1000 - (safeNowMs() % 1000)
+            const t1 = setTimeout(() => {
+                setRoleTick(x => x + 1)
+                const t2 = setInterval(() => setRoleTick(x => x + 1), 1000)
+                // cleanup
+                return () => clearInterval(t2)
+            }, ms)
+            return () => clearTimeout(t1)
+        }
+        const cleanup = align()
+        return () => (typeof cleanup === 'function' ? cleanup() : undefined)
+    }, [roleEndAt, safeNowMs])
+
+    // แล้วคำนวณ remain ใช้ roleTick เป็นเด๊ป เพื่อให้ re-render ทุกวิ
     const remainRaw = endAtNum ? (endAtNum - safeNowMs()) / 1000 : 0
     const remain = Number.isFinite(remainRaw) ? Math.ceil(remainRaw) : 0
 
-    // gate ขั้นสุดท้าย กันเผื่อหลุดเงื่อนไข
-    if (!roleEndAt || !roleCode || !isAlive || !isAudience(roleCode)) return null
-
     return (
-        <>
+        <div
+            style={{
+                // ซ่อนตอนยังไม่ถึงคิวเรา แต่ยังคง mount → timer เดินตั้งแต่ role:begin
+                visibility: open ? 'visible' : 'hidden',
+                position: open ? 'static' : 'absolute',
+                left: open ? 'auto' : -99999,
+                pointerEvents: open ? 'auto' : 'none',
+                alignSelf: 'stretch'
+            }}
+            aria-hidden={!open}
+        >
             <RoleCardByCode
                 token={token}
                 code={code}
@@ -147,6 +177,6 @@ export default function NightDirector({ token, phase, getNowMs, myRole, isAlive 
                 players={players}
                 meId={meId}
             />
-        </>
+        </div>
     )
 }

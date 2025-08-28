@@ -17,11 +17,15 @@ export const createGame = async (req, res) => {
         let infectionModeId = 1;
         let infectionPercent = 100;
         if (infectionMode === "100") {
-            infectionModeId = 1;
+            infectionModeId = 0;
             infectionPercent = 100;
         } else if (infectionMode === "zombie-based") {
-            infectionModeId = 2;
-            infectionPercent = 0; // default
+            infectionModeId = 1;
+            infectionPercent = 100;
+        } else {
+            // กันค่าหลุด: default เป็น zombie-based
+            infectionModeId = 1;
+            infectionPercent = 100;
         }
 
         // gen token ไม่ซ้ำ

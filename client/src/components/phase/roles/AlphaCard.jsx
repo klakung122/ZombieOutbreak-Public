@@ -77,7 +77,7 @@ export default function AlphaCard({
                     icon: 'success',
                     title: 'บันทึกแล้ว',
                     text: `กัด ${targetName} สำเร็จ`,
-                    timer: 1200,
+                    timer: 1000,
                     showConfirmButton: false,
                 })
             } else {

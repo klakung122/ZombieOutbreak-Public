@@ -6,7 +6,7 @@ import ModalWrapper from '../components/ModalWrapper'
 import { socket } from '../socket'
 import { CountdownCircleTimer } from "react-countdown-circle-timer"
 import NightDirector from '../components/phase/NightDirector'
-import { playSfx, playMorningSummary, playRoleSfx } from '../utils/sfx'
+import { playSfx, playMorningSequence, playRoleSfx } from '../utils/sfx'
 
 const API_BASE = import.meta.env.VITE_API_BASE
 
@@ -55,6 +55,26 @@ function Game({ token }) {
     const daySfxPlayedRef = useRef(false) // กันเสียงตอนเช้าซ้ำ
 
     const [players, setPlayers] = useState([])
+
+    // ✅ เก็บ timer ของคิวตอนเช้าไว้ใน ref (ประกาศบนสุดของคอมโพเนนต์)
+    const morningTimersRef = useRef(new Set());
+
+    // ✅ helper แบบฟังก์ชันธรรมดา (ไม่ใช้ hook ข้างใน)
+    const scheduleAt = (absServerMs, fn) => {
+        if (typeof absServerMs !== 'number') return;
+        const delay = Math.max(0, absServerMs - nowMs());
+        const id = window.setTimeout(() => { try { fn?.() } catch { } }, delay);
+        morningTimersRef.current.add(id);
+        return id;
+    };
+
+    // ✅ ล้าง timer ตอน unmount ครั้งเดียว
+    useEffect(() => {
+        return () => {
+            for (const id of morningTimersRef.current) clearTimeout(id);
+            morningTimersRef.current.clear();
+        };
+    }, []);
 
     const loadPlayers = useCallback(async () => {
         try {
@@ -293,10 +313,11 @@ function Game({ token }) {
                 daySfxPlayedRef.current = false
                 showNightOverlay()
             } else if (p === 'day') {
-                // DO NOT show day overlay here; wait for day:wake summary
                 setNightOverlay(false)
-                // prepare to allow overlay to show on day:wake
                 dayShownRef.current = false
+                refresh()
+                loadPlayers()
+                if (selfId) socket.emit('player:identify', { token: token.toUpperCase(), playerId: selfId })
             }
         }
 
@@ -309,15 +330,34 @@ function Game({ token }) {
             if (morningPlayingRef.current) return               // กันซ้อนคิว
             morningPlayingRef.current = true
             try {
-                const s = msg?.summary || {}
-                await playMorningSummary({ infected: !!s.infected, dead: !!s.dead }) // 🔊 infected -> dead
+                const s = msg?.summary || {};
+                const plan = msg?.plan || null;
+
+                if (plan && typeof plan.wakeAt === 'number') {
+                    scheduleAt(plan.wakeAt, () => { dayShownRef.current = false; showDayOverlay(); });
+                    scheduleAt(plan.deadAt, () => {
+                        playSfx(s.dead ? 'dead' : 'no_dead', { group: 'morning', stopGroup: true });
+                    });
+                    scheduleAt(plan.infectedAt, () => {
+                        playSfx(s.infected ? 'infected' : 'no_infected', { group: 'morning' });
+                    });
+                } else {
+                    // fallback เดิม
+                    dayShownRef.current = false;
+                    showDayOverlay();
+                    setTimeout(() => {
+                        playSfx(s.dead ? 'dead' : 'no_dead', { group: 'morning', stopGroup: true });
+                        setTimeout(() => {
+                            playSfx(s.infected ? 'infected' : 'no_infected', { group: 'morning' });
+                        }, 900);
+                    }, 500);
+                }
             } finally {
-                morningPlayingRef.current = false
+                morningPlayingRef.current = false;
             }
 
-            // overlay ใช้ของเดิมได้ (มี dayShownRef กันซ้ำ)
-            dayShownRef.current = false
-            showDayOverlay()
+            await Promise.all([refresh(), loadPlayers()]);
+            if (selfId) socket.emit('player:identify', { token: token.toUpperCase(), playerId: selfId });
         }
 
         const onRoleAudio = ({ token: t, roleCode, type }) => {

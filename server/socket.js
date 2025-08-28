@@ -16,7 +16,7 @@ export function initSocket(server, options = {}) {
     const rooms = new Map()
     const nowMs = () => Date.now()
 
-    const STEP_MS = 30_000;              // ระยะเวลาทำงานของบท (30 วิ)
+    const STEP_MS = 20_000;              // ระยะเวลาทำงานของบท (30 วิ)
     const START_DELAY_MS = 7_000;        // หน่วงก่อนเริ่มคืน
     const BETWEEN_ROLE_MS = 5_000;       // ดีเลย์ระหว่างบท
     const INSPECTOR_EXTRA_DELAY_MS = 5_000;
@@ -225,9 +225,11 @@ export function initSocket(server, options = {}) {
             // โอกาสติดเชื้อ (effective)
             let effectivePercent
             if (Number(g.infection_mode_id) === 1) {
+                // แบบ dynamic ตามจำนวนซอมบี้
                 const z = await getZombieAliveCount(conn, gameId)
                 effectivePercent = chanceFromZombieCount(z)
             } else {
+                // fixed percent (เช่น 100%)
                 effectivePercent = Number(g.infection_percent || 0)
             }
 
@@ -276,7 +278,7 @@ export function initSocket(server, options = {}) {
             }
 
             // 3) infection_mode แบบเปอร์เซนต์ → อัปเดตเปอร์เซนต์ใหม่ตามจำนวนซอมบี้ (ใช้รอบถัดไป)
-            if (Number(g.infection_mode_id) !== 1) {
+            if (Number(g.infection_mode_id) === 1) {
                 const z2 = await getZombieAliveCount(conn, gameId)
                 const nextPercent = chanceFromZombieCount(z2)
                 await conn.query(`UPDATE games SET infection_percent=? WHERE id=?`, [nextPercent, gameId])
@@ -422,16 +424,8 @@ export function initSocket(server, options = {}) {
         // ตั้งเวลา default: หมดเวลา + เว้นช่วง 5 วิ ค่อยไปบทถัดไป
         clearRoomTimer(T);
         const timer = setTimeout(() => {
-            io.to(T).emit('role:audio', { token: T, roleCode: code, type: 'sleep', ts: nowMs() })
-
-            const s2 = rooms.get(T) || {};
-            setRoomState(T, { timer: null, roleCode: s2.roleCode, endAt: s2.endAt, plan: s2.plan, idx: idx + 1 });
-            internalAdvance(T).catch(() => {
-                clearRoomTimer(T);
-                setRoomState(T, { roleCode: null, endAt: null });
-                io.to(T).emit('role:cancel', { token: T, ts: nowMs() });
-            });
-        }, STEP_MS + BETWEEN_ROLE_MS);
+            queueAdvanceAfterDelay(T, 0); // ไม่บวกดีเลย์พิเศษ
+        }, STEP_MS);
         setRoomState(T, { timer });
     }
 
@@ -451,7 +445,7 @@ export function initSocket(server, options = {}) {
                 setRoomState(T, { roleCode: null, endAt: null });
                 io.to(T).emit('role:cancel', { token: T, ts: nowMs() });
             });
-        }, BETWEEN_ROLE_MS + (extraDelayMs || 0));
+        }, BETWEEN_ROLE_MS + Math.max(0, extraDelayMs));
         setRoomState(T, { timer });
     }
 
@@ -478,9 +472,11 @@ export function initSocket(server, options = {}) {
             const ready = (alive === 0) || (acted >= alive && alive > 0);
             if (!ready) return;
 
-            // 🧠 เว้นช่วง 5 วิ ทุกบท
-            // 🔎 ถ้า Inspector กดยืนยันแล้ว → เพิ่มอีก 5 วิ
-            const extra = (String(roleCode).toUpperCase() === 'INSPECTOR') ? INSPECTOR_EXTRA_DELAY_MS : 0;
+            // 🧠 เว้นมาตรฐาน 5 วิอยู่ใน queueAdvanceAfterDelay อยู่แล้ว
+            // 🔎 เพิ่มพิเศษ 5 วิ "เฉพาะ Inspector ที่มีการกดจริง" (acted > 0)
+            const roleU = String(roleCode).toUpperCase();
+            const didAct = acted > 0;
+            const extra = (roleU === 'INSPECTOR' && didAct) ? INSPECTOR_EXTRA_DELAY_MS : 0;
 
             await queueAdvanceAfterDelay(T, extra);
         } finally {
@@ -519,19 +515,30 @@ export function initSocket(server, options = {}) {
 
             await conn.commit()
 
-            const ts = Date.now()
+            const ts = nowMs()
+
+
+            // ===== Morning schedule (absolute server timestamps) =====
+            const BASE_PAD_MS = 250;     // กัน jitter นิดหน่อย
+            const AFTER_WAKE_MS = 500;   // หน่วงหลัง wake (ตามที่อยากได้)
+            const AFTER_DEAD_MS = 900;   // เว้นระยะ dead -> infected
+            const wakeAt = ts + BASE_PAD_MS;
+            const deadAt = wakeAt + AFTER_WAKE_MS;
+            const infectedAt = deadAt + AFTER_DEAD_MS;
             io.to(T).emit('phase:started', {
                 token: T, gameId, dayNumber: dayNum,
-                phase: 'day', startedAt: new Date().toISOString(), ts
+                phase: 'day', startedAt: new Date().toISOString(), ts, serverNow: ts
             })
             io.to(T).emit('day:wake', {
-                token: T, ts,
+                token: T, ts, serverNow: ts,
                 summary: {
                     infected: Boolean(summary?.infected),
                     dead: Boolean(summary?.dead),
-                }
+                },
+                plan: { wakeAt, deadAt, infectedAt }
             })
             console.log('[emit] phase:started/day & day:wake', T, summary)
+            io.to(T).emit('players:update', { token: T, reason: 'role-changed', ts: Date.now() })
         } catch (e) {
             try { await conn.rollback() } catch { }
             console.error('endNightStartDay error:', e)

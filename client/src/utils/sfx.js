@@ -45,6 +45,21 @@ function _groupSet(group) {
     if (!_groupNodes.has(g)) _groupNodes.set(g, new Set());
     return _groupNodes.get(g);
 }
+export function waitGroupIdle(group = 'default', timeoutMs = 6000, pollMs = 80) {
+    const set = _groupSet(group);
+    if (!set || set.size === 0) return Promise.resolve();
+    return new Promise((resolve) => {
+        const start = Date.now();
+        const tick = () => {
+            if (set.size === 0) return resolve();
+            if (Date.now() - start >= timeoutMs) return resolve(); // กันค้าง
+            setTimeout(tick, pollMs); // ใช้ timer แทน rAF → ทำงานได้แม้แท็บเบื้องหลัง
+        };
+        tick();
+    });
+}
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 export function stopGroup(group = 'default') {
     const set = _groupNodes.get(group);
     if (!set) return;
@@ -95,7 +110,7 @@ export function playSfx(key, opts = {}) {
         windowMs = 400,
         delayMs = 0,
         group = 'default',
-        stopGroup = false,
+        stopGroup: shouldStopGroup = false, // <-- เปลี่ยนชื่อ option
         fallbackMs = 2500,
     } = opts;
 
@@ -112,7 +127,7 @@ export function playSfx(key, opts = {}) {
 
     const run = () => new Promise((resolve) => {
         try {
-            if (stopGroup) stopGroupFn(group);
+            if (shouldStopGroup) stopGroup(group);
             const node = master.cloneNode(true);
             node.volume = volume;
             node.currentTime = 0;
@@ -126,10 +141,26 @@ export function playSfx(key, opts = {}) {
                 gset.delete(node);
                 node.removeEventListener('ended', onEnd);
                 clearTimeout(tid);
+                node.removeEventListener('loadedmetadata', onMeta);
                 resolve();
             };
             const onEnd = () => clean();
-            const tid = setTimeout(clean, fallbackMs);
+            let effMs = Number.isFinite(node.duration) && node.duration > 0
+                ? node.duration * 1000 + 200
+                : (Number.isFinite(master.duration) && master.duration > 0
+                    ? master.duration * 1000 + 200
+                    : fallbackMs);
+            let tid = setTimeout(clean, effMs);
+
+            // ถ้า metadata เพิ่งโหลด คำนวณใหม่อีกรอบให้แม่นขึ้น
+            const onMeta = () => {
+                const d = Number(node.duration);
+                if (Number.isFinite(d) && d > 0) {
+                    clearTimeout(tid);
+                    tid = setTimeout(clean, d * 1000 + 200);
+                }
+            };
+            node.addEventListener('loadedmetadata', onMeta, { once: true });
 
             node.addEventListener('ended', onEnd);
             const p = node.play();
@@ -138,8 +169,6 @@ export function playSfx(key, opts = {}) {
             resolve();
         }
     });
-
-    const stopGroupFn = stopGroup; // just alias for closure clarity
 
     if (delayMs > 0) {
         return new Promise(res => setTimeout(res, delayMs)).then(run);
@@ -179,12 +208,33 @@ export async function playSfxSeq(items, common = {}) {
     }
 }
 
-/** morning summary: infected → dead, ทั้งหมดอยู่ใน group 'morning' กันซ้อน */
-export function playMorningSummary({ infected, dead }) {
-    return playSfxSeq([
-        { key: infected ? 'infected' : 'no_infected', stopGroup: true },
-        { key: dead ? 'dead' : 'no_dead', delayMs: 100 },
-    ], { group: 'morning', fallbackMs: 3000 });
+/** morning sequence: wake (เล่นจาก overlay อยู่แล้ว) → dead/no_dead → infected/no_infected */
+export async function playMorningSequence({
+    dead,
+    infected,
+    delayAfterWakeMs = 400,   // ⬅️ หน่วงเพิ่มหลัง wake
+}) {
+    // รอให้กลุ่ม 'system' (wake) เงียบ หรือ timeout สั้น ๆ
+    if (document.hidden) {
+        stopGroup('system');       // ถ้าแท็บไม่โฟกัส ตัด wake ทิ้ง
+        await sleep(50);
+    } else {
+        await Promise.race([
+            waitGroupIdle('system', 2500, 80),  // รอ wake จบจริง
+            sleep(900),                         // กันค้าง
+        ]);
+        // ⬅️ หน่วงต่ออีกเล็กน้อยตามต้องการ
+        await sleep(delayAfterWakeMs);
+    }
+
+    // จากนั้นค่อยเล่นคิวเช้าแบบเรียงต่อกัน
+    return playSfxSeq(
+        [
+            { key: dead ? 'dead' : 'no_dead', stopGroup: true },
+            { key: infected ? 'infected' : 'no_infected' },
+        ],
+        { group: 'morning', fallbackMs: 8000 }
+    );
 }
 
 // export masters เผื่ออยากเข้าถึงตรง ๆ

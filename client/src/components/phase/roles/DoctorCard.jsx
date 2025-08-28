@@ -75,7 +75,7 @@ export default function DoctorCard({
                     icon: 'success',
                     title: 'บันทึกแล้ว',
                     text: `ป้องกัน ${targetName} สำเร็จ`,
-                    timer: 1200,
+                    timer: 1000,
                     showConfirmButton: false,
                 })
             } else {
@@ -114,7 +114,7 @@ export default function DoctorCard({
             <PlayerNameList
                 players={players}
                 meId={meId}
-                hideSelf={false}          // อนุญาตป้องกันตัวเอง (เปลี่ยนเป็น true ถ้าไม่ให้)
+                hideSelf={true}
                 hideDead={true}
                 selectable={true}
                 selectedId={selectedId}

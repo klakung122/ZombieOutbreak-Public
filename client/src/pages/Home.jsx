@@ -9,7 +9,7 @@ const API_BASE = import.meta.env.VITE_API_BASE
 function Home() {
     const [playerName, setPlayerName] = useState("")
     const [gameMode, setGameMode] = useState("")
-    const [infectionMode, setInfectionMode] = useState("100")
+    const [infectionMode, setInfectionMode] = useState("zombie-based")
     const navigate = useNavigate()
 
     const handleSubmit = async (e) => {
@@ -67,21 +67,21 @@ function Home() {
                     <input
                         type="radio"
                         name="infection"
-                        value="100"
-                        checked={infectionMode === "100"}
-                        onChange={(e) => setInfectionMode(e.target.value)}
-                    />
-                    <span>ติดเชื้อ 100%</span>
-                </label>
-                <label className="checkbox-item">
-                    <input
-                        type="radio"
-                        name="infection"
                         value="zombie-based"
                         checked={infectionMode === "zombie-based"}
                         onChange={(e) => setInfectionMode(e.target.value)}
                     />
                     <span>โอกาสติดเชื้อตามจำนวนซอมบี้</span>
+                </label>
+                <label className="checkbox-item">
+                    <input
+                        type="radio"
+                        name="infection"
+                        value="100"
+                        checked={infectionMode === "100"}
+                        onChange={(e) => setInfectionMode(e.target.value)}
+                    />
+                    <span>ติดเชื้อ 100%</span>
                 </label>
             </div>
 

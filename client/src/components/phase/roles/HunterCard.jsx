@@ -76,7 +76,7 @@ export default function HunterCard({
                     icon: 'success',
                     title: 'บันทึกแล้ว',
                     text: `ยิง ${targetName} สำเร็จ`,
-                    timer: 1200,
+                    timer: 1000,
                     showConfirmButton: false,
                 })
             } else {
