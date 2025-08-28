@@ -239,3 +239,9 @@
     opacity: .8;
     font-weight: 600;
 }
+
+.day-director {
+    display: flex;
+    flex-direction: column;
+    align-self: stretch;
+}

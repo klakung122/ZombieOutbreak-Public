@@ -6,6 +6,7 @@ import ModalWrapper from '../components/ModalWrapper'
 import { socket } from '../socket'
 import { CountdownCircleTimer } from "react-countdown-circle-timer"
 import NightDirector from '../components/phase/NightDirector'
+import DayDirector from '../components/phase/DayDirector'
 import { playSfx, playMorningSequence, playRoleSfx } from '../utils/sfx'
 
 const API_BASE = import.meta.env.VITE_API_BASE
@@ -467,6 +468,18 @@ function Game({ token }) {
                     isAlive={Number(info?.is_alive) === 1}
                     players={players}
                     meId={selfId}
+                />
+            )}
+
+            {gameStatus === 'game' && phase === 'day' && (
+                <DayDirector
+                    token={token}
+                    phase={phase}
+                    getNowMs={nowMs}
+                    isAlive={Number(info?.is_alive) === 1}
+                    players={players}
+                    meId={selfId}
+                    currentDay={currentDay}
                 />
             )}
 
