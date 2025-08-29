@@ -20,12 +20,19 @@ export function initSocket(server, options = {}) {
     const START_DELAY_MS = 7_000;        // หน่วงก่อนเริ่มคืน
     const BETWEEN_ROLE_MS = 5_000;       // ดีเลย์ระหว่างบท
     const INSPECTOR_EXTRA_DELAY_MS = 5_000;
+    const DAY_MS = 180_000  // 3 นาที
 
-    const setRoomState = (token, patch) => {
+    function setRoomState(token, patch) {
         const s = rooms.get(token) || {}
         const ns = { ...s, ...patch }
         rooms.set(token, ns)
         return ns
+    }
+
+    function clearDayTimer(token) {
+        const s = rooms.get(token)
+        if (s?.dayTimer) clearTimeout(s.dayTimer)
+        setRoomState(token, { dayTimer: null })
     }
 
     const clearRoomTimer = (token) => {
@@ -515,30 +522,38 @@ export function initSocket(server, options = {}) {
 
             await conn.commit()
 
-            const ts = nowMs()
+            const ts = nowMs();
+            // ตั้ง “จับเวลา” กลางวัน + broadcast endAt (ให้ไคลเอนต์แสดงวงกลม)
+            clearDayTimer(T)
+            const dayEndAt = ts + DAY_MS
+            const timer = setTimeout(() => finalizeDayAndStartNight(T).catch(console.error), DAY_MS)
+            setRoomState(T, { dayTimer: timer, dayEndAt, finalizingDay: false })
 
-
-            // ===== Morning schedule (absolute server timestamps) =====
-            const BASE_PAD_MS = 250;     // กัน jitter นิดหน่อย
-            const AFTER_WAKE_MS = 500;   // หน่วงหลัง wake (ตามที่อยากได้)
-            const AFTER_DEAD_MS = 900;   // เว้นระยะ dead -> infected
-            const wakeAt = ts + BASE_PAD_MS;
-            const deadAt = wakeAt + AFTER_WAKE_MS;
-            const infectedAt = deadAt + AFTER_DEAD_MS;
+            // ประกาศขึ้นกลางวันเพียงครั้งเดียว
             io.to(T).emit('phase:started', {
                 token: T, gameId, dayNumber: dayNum,
-                phase: 'day', startedAt: new Date().toISOString(), ts, serverNow: ts
+                phase: 'day', startedAt: new Date(ts).toISOString(),
+                serverNow: ts, ts
             })
+            io.to(T).emit('day:timer', { token: T, endAt: dayEndAt, serverNow: ts, ts })
+
+            // แผนเสียงตอนเช้า (เวลา absolute จาก server)
+            const BASE_PAD_MS = 250
+            const AFTER_WAKE_MS = 500
+            const AFTER_DEAD_MS = 900
+            const wakeAt = ts + BASE_PAD_MS
+            const deadAt = wakeAt + AFTER_WAKE_MS
+            const infectedAt = deadAt + AFTER_DEAD_MS
             io.to(T).emit('day:wake', {
-                token: T, ts, serverNow: ts,
+                token: T, serverNow: ts, ts,
                 summary: {
                     infected: Boolean(summary?.infected),
                     dead: Boolean(summary?.dead),
                 },
                 plan: { wakeAt, deadAt, infectedAt }
             })
-            console.log('[emit] phase:started/day & day:wake', T, summary)
-            io.to(T).emit('players:update', { token: T, reason: 'role-changed', ts: Date.now() })
+            io.to(T).emit('players:update', { token: T, reason: 'role-changed', ts: nowMs() })
+
         } catch (e) {
             try { await conn.rollback() } catch { }
             console.error('endNightStartDay error:', e)
@@ -579,8 +594,236 @@ export function initSocket(server, options = {}) {
         await runNightInternal(token);
     };
 
+    async function getDayPhaseId(conn, gameId, dayNum) {
+        const [[ph]] = await conn.query(
+            `SELECT id FROM phases
+      WHERE game_id=? AND day_number=? AND phase='day'
+      ORDER BY id DESC LIMIT 1`,
+            [gameId, dayNum]
+        );
+        return ph?.id || null;
+    }
+
+    async function insertSkipVotesForNonVoters(conn, gameId, phaseId) {
+        // แทรก "ข้าม" ให้ทุกคนที่ยังไม่โหวต (นับเฉพาะคนยังมีชีวิต)
+        await conn.query(
+            `INSERT INTO votes (game_id, phase_id, actor_player_id, target_player_id)
+     SELECT ?, ?, gp.id, NULL
+     FROM game_players gp
+     WHERE gp.game_id=? AND gp.is_alive=1
+       AND NOT EXISTS (
+         SELECT 1 FROM votes v
+          WHERE v.game_id=? AND v.phase_id=? AND v.actor_player_id=gp.id
+       )`,
+            [gameId, phaseId, gameId, gameId, phaseId]
+        );
+    }
+
+    async function tallyVotes(conn, gameId, phaseId) {
+        const [rows] = await conn.query(
+            `SELECT target_player_id AS targetId, COUNT(*) AS votes
+       FROM votes
+      WHERE game_id=? AND phase_id=?
+      GROUP BY target_player_id
+      ORDER BY votes DESC, target_player_id IS NULL DESC, target_player_id ASC`, // จัด NULL (ข้าม) ไว้ท้ายๆ/หรือปรับตามกติกา
+            [gameId, phaseId]
+        );
+        return rows.map(r => ({ targetId: r.targetId === null ? null : Number(r.targetId), votes: Number(r.votes) }));
+    }
+
+    async function saveVoteResults(conn, gameId, phaseId, tally) {
+        await conn.query(`DELETE FROM vote_results WHERE phase_id=?`, [phaseId]);
+        if (!tally.length) return;
+
+        const maxVotes = Math.max(...tally.map(t => t.votes));
+        const rows = tally.map(t => [gameId, phaseId, t.targetId, t.votes, t.votes === maxVotes ? 1 : 0]);
+
+        await conn.query(
+            `INSERT INTO vote_results (game_id, phase_id, target_player_id, votes, is_winner)
+     VALUES ${rows.map(() => '(?,?,?,?,?)').join(',')}`,
+            rows.flat()
+        );
+    }
+
+    async function finalizeDayAndStartNight(token) {
+        const T = String(token).toUpperCase()
+        const conn = await pool.getConnection()
+        try {
+            // กันเรียกซ้อน
+            const s0 = rooms.get(T) || {}
+            if (s0.finalizingDay) return
+            setRoomState(T, { finalizingDay: true })
+
+            await conn.beginTransaction()
+
+            const [[g]] = await conn.query(
+                `SELECT id, current_day, current_phase FROM games WHERE name=? LIMIT 1`, [T]
+            )
+            if (!g || g.current_phase !== 'day') {
+                await conn.rollback()
+                setRoomState(T, { finalizingDay: false })
+                return
+            }
+
+            const gameId = g.id
+            const dayNum = Number(g.current_day || 1)
+
+            const [[ph]] = await conn.query(
+                `SELECT id FROM phases
+        WHERE game_id=? AND day_number=? AND phase='day'
+        ORDER BY id DESC LIMIT 1`, [gameId, dayNum]
+            )
+            if (!ph) { await conn.rollback(); setRoomState(T, { finalizingDay: false }); return }
+            const phaseId = ph.id
+
+            // เติม skip ให้คนที่ยังไม่โหวต
+            await conn.query(`
+      INSERT INTO votes (game_id, phase_id, actor_player_id, target_player_id)
+      SELECT gp.game_id, ?, gp.id, NULL
+        FROM game_players gp
+       WHERE gp.game_id=? AND gp.is_alive=1
+         AND NOT EXISTS (
+           SELECT 1 FROM votes v
+            WHERE v.phase_id=? AND v.actor_player_id = gp.id
+         )
+    `, [phaseId, gameId, phaseId])
+
+            // ดึงผลรวม
+            const [rows] = await conn.query(`
+      SELECT target_player_id, COUNT(*) AS votes
+        FROM votes
+       WHERE phase_id=?
+       GROUP BY target_player_id
+    `, [phaseId])
+
+            // หา max เฉพาะ target != null
+            const nonNull = rows.filter(r => r.target_player_id !== null)
+            let winnerId = null
+            if (nonNull.length > 0) {
+                const max = Math.max(...nonNull.map(r => Number(r.votes)))
+                const top = nonNull.filter(r => Number(r.votes) === max)
+                if (top.length === 1) winnerId = Number(top[0].target_player_id)
+            }
+            const tied = (winnerId === null) // เสมอ หรือไม่มีคนถูกโหวต
+
+            // เคลียร์สรุปรอบเก่า (กันซ้ำ)
+            await conn.query(`DELETE FROM vote_results WHERE phase_id=?`, [phaseId])
+
+            // บันทึกผลรวม (รวมแถว skip ด้วย target=NULL)
+            if (rows.length) {
+                const vals = rows.flatMap(r => [gameId, phaseId, r.target_player_id, Number(r.votes), (winnerId && r.target_player_id === winnerId) ? 1 : 0])
+                await conn.query(
+                    `INSERT INTO vote_results (game_id, phase_id, target_player_id, votes, is_winner)
+         VALUES ${rows.map(() => '(?,?,?,?,?)').join(',')}`, vals
+                )
+            }
+
+            // ถ้ามีผู้ชนะ → ฆ่า
+            if (winnerId !== null) {
+                await conn.query(
+                    `UPDATE game_players SET is_alive=0 WHERE id=? AND game_id=? AND is_alive=1`,
+                    [winnerId, gameId]
+                )
+                // (ออปชัน) บันทึกลงตาราง deaths ถ้ามี
+                // await conn.query(`INSERT INTO deaths(...) VALUES(...)`)
+            }
+
+            // ปิดเฟส day
+            await conn.query(
+                `UPDATE phases SET ended_at=NOW()
+        WHERE game_id=? AND day_number=? AND phase='day' AND ended_at IS NULL`,
+                [gameId, dayNum]
+            )
+
+            // เปิด night ของ “วันถัดไป” + อัปเดต games
+            const nextDay = dayNum + 1
+            await conn.query(`
+      INSERT INTO phases (game_id, day_number, phase, started_at)
+      VALUES (?, ?, 'night', NOW())
+      ON DUPLICATE KEY UPDATE started_at = COALESCE(started_at, VALUES(started_at)), ended_at=NULL
+    `, [gameId, nextDay])
+
+            await conn.query(`UPDATE games SET current_phase='night', current_day=? WHERE id=?`, [nextDay, gameId])
+
+            await conn.commit()
+
+            // แจ้ง overlay สรุปผลก่อนเข้าสู่กลางคืน
+            clearDayTimer(T)
+            setRoomState(T, { dayTimer: null, dayEndAt: null, finalizingDay: false })
+
+            // ✅ ให้รายชื่อรีเฟรชทันที (คนที่ถูกโหวตตาย)
+            io.to(T).emit('players:update', { token: T, reason: 'vote-elimination', ts: Date.now() })
+
+            const summary = {
+                token: T,
+                dayNumber: dayNum,
+                winnerId, tied,
+                results: rows.map(r => ({ targetId: r.target_player_id, votes: Number(r.votes), isWinner: (winnerId && r.target_player_id === winnerId) ? 1 : 0 })),
+                ts: Date.now()
+            }
+            io.to(T).emit('day:summary', summary)
+
+            // เว้นช่วงสั้น ๆ ให้ overlay แสดง (เช่น 3 วิ) แล้วประกาศ night + เริ่มลำดับกลางคืน
+            setTimeout(async () => {
+                io.to(T).emit('phase:started', {
+                    token: T,
+                    phase: 'night',
+                    dayNumber: nextDay,
+                    startedAt: new Date().toISOString(),
+                    ts: Date.now()
+                })
+
+                try {
+                    if (globalThis.runNight) await globalThis.runNight(io, T)
+                } catch (e) { console.error('runNight error', e) }
+            }, 10000)
+        } catch (e) {
+            try { await conn.rollback() } catch { }
+            console.error('finalizeDayAndStartNight error:', e)
+            setRoomState(T, { finalizingDay: false })
+        } finally {
+            conn.release()
+        }
+    }
+
+    globalThis.finalizeDayAndStartNight = finalizeDayAndStartNight;
+
     // ====== Socket handlers ======
     io.on('connection', (socket) => {
+        socket.on('phase:query', async (raw) => {
+            const T = String(raw || '').toUpperCase().trim();
+            if (!T) return;
+
+            const [[g]] = await pool.query(
+                'SELECT id, current_day, current_phase FROM games WHERE name=? LIMIT 1',
+                [T]
+            );
+            if (!g) return;
+
+            const [[ph]] = await pool.query(
+                `SELECT started_at FROM phases
+     WHERE game_id=? AND day_number=? AND phase=?
+     ORDER BY id DESC LIMIT 1`,
+                [g.id, g.current_day, g.current_phase]
+            );
+
+            socket.emit('phase:status', {
+                token: T,
+                phase: g.current_phase,            // 'day' | 'night'
+                dayNumber: g.current_day,
+                startedAt: ph?.started_at ? new Date(ph.started_at).toISOString() : null,
+                serverNow: Date.now(),
+                ts: Date.now(),
+            });
+        });
+
+        socket.on('day:timeup', async ({ token }) => {
+            const T = String(token || '').toUpperCase().trim();
+            if (!T) return;
+            // ✅ ใช้ตัวเดียวกับเส้นทาง “โหวตครบ” และ server timer
+            await finalizeDayAndStartNight(T);
+        });
+
         socket.on('role:advance', async ({ token, roleCode }) => {
             try {
                 await globalThis.tryAdvanceAfterAction({ token, roleCode });

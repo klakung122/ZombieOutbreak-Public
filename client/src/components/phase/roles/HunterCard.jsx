@@ -1,4 +1,3 @@
-// HunterCard.jsx
 import React, { useMemo, useRef, useState } from 'react'
 import axios from 'axios'
 import Swal from 'sweetalert2'
@@ -14,7 +13,7 @@ export default function HunterCard({
     remain,
     endAtNum,
     timerKey,
-    meId,                 // id ของเรา (Hunter)
+    meId,
 }) {
     const [selectedId, setSelectedId] = useState(null)
     const [uiBusy, setUiBusy] = useState(false)
@@ -70,8 +69,8 @@ export default function HunterCard({
 
             if (data?.ok) {
                 setSelectedId(targetId)
-                setLocked(true)                      // ยิงสำเร็จ → ล็อก
-                socket.emit('role:advance', { token, roleCode: 'HUNTER' })  // เร่งไปบทถัดไป
+                setLocked(true)
+                socket.emit('role:advance', { token, roleCode: 'HUNTER' })
                 await Swal.fire({
                     icon: 'success',
                     title: 'บันทึกแล้ว',
@@ -100,6 +99,40 @@ export default function HunterCard({
         setTimeout(() => confirmAndSubmit(id), 0)
     }
 
+    // ⬇️ ใหม่: ข้ามคืนนี้
+    const handleSkipTonight = async () => {
+        if (uiBusy || locked || busyRef.current) return
+        if (confirmOpenRef.current) return
+        confirmOpenRef.current = true
+
+        const { isConfirmed } = await Swal.fire({
+            icon: 'question',
+            title: 'ข้ามคืนนี้?',
+            text: 'คุณจะไม่ใช้ความสามารถยิงในคืนนี้ และจะไปยังบทถัดไป',
+            showCancelButton: true,
+            confirmButtonText: 'ยืนยันข้าม',
+            cancelButtonText: 'ยกเลิก',
+            reverseButtons: true,
+            focusConfirm: true,
+        })
+
+        confirmOpenRef.current = false
+        if (!isConfirmed) return
+
+        busyRef.current = true
+        setUiBusy(true)
+        try {
+            setSelectedId(null)
+            setLocked(true)
+            // ไม่เรียก API เพราะเป็นการ "ไม่ใช้" ความสามารถ
+            socket.emit('role:advance', { token, roleCode: 'HUNTER' })
+            await Swal.fire({ icon: 'success', title: 'ข้ามคืนนี้แล้ว', timer: 800, showConfirmButton: false })
+        } finally {
+            busyRef.current = false
+            setUiBusy(false)
+        }
+    }
+
     return (
         <div className='rolecard-con'>
             <div className="detail-role">
@@ -112,8 +145,8 @@ export default function HunterCard({
             <PlayerNameList
                 players={players}
                 meId={meId}
-                hideSelf={true}         // ห้ามยิงตัวเอง
-                hideDead={true}         // ยิงได้เฉพาะคนเป็น
+                hideSelf={true}
+                hideDead={true}
                 selectable={true}
                 selectedId={selectedId}
                 onChange={handlePick}
@@ -123,6 +156,13 @@ export default function HunterCard({
                         ? players.map(p => p.id).filter(id => id !== selectedId)
                         : []
                 }
+
+                // ⬇️ ปุ่มข้ามคืนนี้
+                allowSkip
+                skipLabel="ข้ามคืนนี้"
+                skipDisabled={uiBusy || locked}
+                skipPosition="top"
+                onSkip={handleSkipTonight}
             />
         </div>
     )

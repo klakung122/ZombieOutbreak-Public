@@ -7,6 +7,7 @@ import { socket } from '../socket'
 import { CountdownCircleTimer } from "react-countdown-circle-timer"
 import NightDirector from '../components/phase/NightDirector'
 import DayDirector from '../components/phase/DayDirector'
+import VoteResultsOverlay from '../components/VoteResultsOverlay'
 import { playSfx, playMorningSequence, playRoleSfx } from '../utils/sfx'
 
 const API_BASE = import.meta.env.VITE_API_BASE
@@ -47,11 +48,17 @@ function Game({ token }) {
     const nightShownRef = useRef(false)
 
     const [currentDay, setCurrentDay] = useState(1)
+    const [phaseStartedAt, setPhaseStartedAt] = useState(null);
     const [dayOverlay, setDayOverlay] = useState(false)
     const dayTimerRef = useRef(null)
     const dayShownRef = useRef(false)
     const lastDayWakeTsRef = useRef(0)
     const morningPlayingRef = useRef(false)
+
+    const [voteOverlayOpen, setVoteOverlayOpen] = useState(false);
+    const [voteOverlayData, setVoteOverlayData] = useState({ results: [], winnerId: null, tied: false });
+    const voteOverlayTimerRef = useRef(null);
+    useEffect(() => () => clearTimeout(voteOverlayTimerRef.current), []);
 
     const daySfxPlayedRef = useRef(false) // กันเสียงตอนเช้าซ้ำ
 
@@ -68,6 +75,17 @@ function Game({ token }) {
         morningTimersRef.current.add(id);
         return id;
     };
+
+    // เหนือ useEffect ที่ผูก socket
+    const selfId = info?.id ?? session?.playerId ?? null;
+
+    const tokenRef = useRef(token.toUpperCase());
+    useEffect(() => { tokenRef.current = token.toUpperCase(); }, [token]);
+
+    const selfIdRef = useRef(selfId);
+    useEffect(() => { selfIdRef.current = selfId; }, [selfId]);
+
+    const sameRoom = useCallback((t) => String(t || '').toUpperCase() === tokenRef.current, []);
 
     // ✅ ล้าง timer ตอน unmount ครั้งเดียว
     useEffect(() => {
@@ -298,29 +316,67 @@ function Game({ token }) {
             refresh()
         }
 
-        const onPhaseStarted = (msg) => {
-            if (!sameRoom(msg?.token)) return
-            const p = msg?.phase
-            setPhase(p)
+        // 1) รองรับรูปแบบ "day:results" (จาก endDayStartNight)
+        const onDayResults = (msg) => {
+            if (!sameRoom(msg?.token)) return;
+            // msg.results: [{ targetId, votes, isWinner? }], msg.dayNumber
+            setVoteOverlayData({
+                results: Array.isArray(msg?.results) ? msg.results : [],
+                winnerId: null,    // จะคำนวณจาก isWinner ก็ได้ แต่ปล่อยให้ UI เช็ค isWinner ได้เหมือนกัน
+                tied: false,       // ถ้าอยากฟันธงว่าต้องเสมอ ให้ให้แบ็กเอนด์ส่งมาด้วย; ไม่งั้น UI จะโชว์ตาม isWinner
+            });
+            setVoteOverlayOpen(true);
 
-            // reset any client countdown UI
-            setCountdownEndAt(null)
-            setCountdownKey(k => k + 1)
+            // กันลืมปิด ถ้า server ช้ากว่าปกติ
+            clearTimeout(voteOverlayTimerRef.current);
+            voteOverlayTimerRef.current = setTimeout(() => setVoteOverlayOpen(false), 5000);
+        };
+
+        // 2) รองรับรูปแบบ "day:summary" (จาก finalizeDayAndStartNight)
+        const onDaySummary = (msg) => {
+            if (!sameRoom(msg?.token)) return;
+            // msg: { results:[{targetId, votes, isWinner}], winnerId, tied, dayNumber }
+            setVoteOverlayData({
+                results: Array.isArray(msg?.results) ? msg.results : [],
+                winnerId: msg?.winnerId ?? null,
+                tied: Boolean(msg?.tied),
+            });
+            setVoteOverlayOpen(true);
+
+            clearTimeout(voteOverlayTimerRef.current);
+            voteOverlayTimerRef.current = setTimeout(() => setVoteOverlayOpen(false), 10000);
+        };
+
+        const onPhaseStarted = (msg) => {
+            if (!sameRoom(msg?.token)) return;
+
+            const p = msg?.phase;
+            setPhase(p);
+            setCurrentDay(Number(msg?.dayNumber) || 1);                           // ✅ อัปเดตวัน
+            setPhaseStartedAt(msg?.startedAt ? Date.parse(msg.startedAt) : null); // ✅ (optional)
+
+            // reset client countdown UI
+            setCountdownEndAt(null);
+            setCountdownKey(k => k + 1);
 
             if (p === 'night') {
-                // entering night
-                nightShownRef.current = false
-                dayShownRef.current = false
-                daySfxPlayedRef.current = false
-                showNightOverlay()
+                setVoteOverlayOpen(false);
+                setVoteOverlayData({ results: [], winnerId: null, tied: false });
+                nightShownRef.current = false;
+                dayShownRef.current = false;
+                daySfxPlayedRef.current = false;
+                showNightOverlay();
             } else if (p === 'day') {
-                setNightOverlay(false)
-                dayShownRef.current = false
-                refresh()
-                loadPlayers()
-                if (selfId) socket.emit('player:identify', { token: token.toUpperCase(), playerId: selfId })
+                setNightOverlay(false);
+                dayShownRef.current = false;
+                // โหลดข้อมูลใหม่ (optional)
+                refresh();
+                loadPlayers();
+                // identify ห้อง role ด้วย id ปัจจุบัน (ไม่ใช้ค่า stale)
+                const id = selfIdRef.current;
+                if (id) socket.emit('player:identify', { token: tokenRef.current, playerId: id });
             }
-        }
+        };
 
         const onDayWake = async (msg) => {
             if (String(msg?.token || '').toUpperCase() !== token.toUpperCase()) return
@@ -373,6 +429,8 @@ function Game({ token }) {
 
         socket.on('players:update', onPlayersUpdate)
         socket.on('game:started', onGameStarted)
+        socket.on('day:results', onDayResults);
+        socket.on('day:summary', onDaySummary);
         socket.on('phase:started', onPhaseStarted)
         socket.on('day:wake', onDayWake)
         socket.on('role:audio', onRoleAudio)
@@ -381,6 +439,8 @@ function Game({ token }) {
         return () => {
             socket.off('players:update', onPlayersUpdate)
             socket.off('game:started', onGameStarted)
+            socket.off('day:results', onDayResults);
+            socket.off('day:summary', onDaySummary);
             socket.off('phase:started', onPhaseStarted)
             socket.off('day:wake', onDayWake)
             socket.off('role:audio', onRoleAudio)
@@ -407,7 +467,6 @@ function Game({ token }) {
     const playerName = info?.player_name || session?.playerName || 'ผู้เล่น'
     const roleText = info?.role_name_th || info?.role_code || '— ยังไม่มีบทบาท —'
     const ability = info?.role_description || '-'
-    const selfId = info?.id ?? session?.playerId ?? null
 
     return (
         <div className='add'>
@@ -438,6 +497,16 @@ function Game({ token }) {
                 <div className="night-overlay">
                     <div className="night-overlay__card">ทุกคนลืมตา</div>
                 </div>
+            )}
+
+            {voteOverlayOpen && (
+                <VoteResultsOverlay
+                    isOpen={voteOverlayOpen}
+                    results={voteOverlayData.results}
+                    winnerId={voteOverlayData.winnerId}
+                    tied={voteOverlayData.tied}
+                    players={players}
+                />
             )}
 
             {countdownEndAt && displaySecs > 0 && (

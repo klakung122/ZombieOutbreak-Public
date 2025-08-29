@@ -11,6 +11,7 @@ import doctorRoutes from './routes/doctor.js';
 import alphaRoutes from './routes/alpha.js';
 import hunterRoutes from './routes/hunter.js';
 import inspectorRoutes from './routes/inspector.js';
+import voteRoutes from './routes/vote.js';
 
 const app = express();
 const server = http.createServer(app);
@@ -22,6 +23,8 @@ app.set('io', io)
 app.use(cors({ origin: ['http://localhost:5173'], credentials: true }))
 
 app.use(express.json());
+
+app.use("/api/games", voteRoutes);
 
 app.use("/api/games", inspectorRoutes);
 
