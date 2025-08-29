@@ -312,6 +312,29 @@ export function initSocket(server, options = {}) {
         return summary
     }
 
+    async function finishNight(token) {
+        const T = String(token).toUpperCase();
+        const s = rooms.get(T) || {};
+        if (s.finishing) return;
+
+        clearRoomTimer(T);
+        setRoomState(T, { finishing: true, roleCode: null, endAt: null, plan: null, idx: 0 });
+
+        io.to(T).emit('night:sequence:done', { token: T, ts: nowMs() });
+
+        try {
+            const summary = await resolveNight(T);
+
+            // ✅ เช็คเงื่อนไขจบเกมหลัง resolve คืน
+            const ended = await maybeEndGame(T);
+            if (ended) return; // จบเลย ไม่ต้องขึ้นกลางวัน
+
+            await endNightStartDay(T, summary);
+        } finally {
+            setRoomState(T, { finishing: false });
+        }
+    }
+
     // ====== Utilities (DB) ======
     async function getGameByToken(token) {
         const [rows] = await pool.query(
@@ -646,35 +669,34 @@ export function initSocket(server, options = {}) {
     }
 
     async function finalizeDayAndStartNight(token) {
-        const T = String(token).toUpperCase()
-        const conn = await pool.getConnection()
+        const T = String(token).toUpperCase();
+        const conn = await pool.getConnection();
         try {
-            // กันเรียกซ้อน
-            const s0 = rooms.get(T) || {}
-            if (s0.finalizingDay) return
-            setRoomState(T, { finalizingDay: true })
+            const s0 = rooms.get(T) || {};
+            if (s0.finalizingDay) return;
+            setRoomState(T, { finalizingDay: true });
 
-            await conn.beginTransaction()
+            await conn.beginTransaction();
 
             const [[g]] = await conn.query(
                 `SELECT id, current_day, current_phase FROM games WHERE name=? LIMIT 1`, [T]
-            )
+            );
             if (!g || g.current_phase !== 'day') {
-                await conn.rollback()
-                setRoomState(T, { finalizingDay: false })
-                return
+                await conn.rollback();
+                setRoomState(T, { finalizingDay: false });
+                return;
             }
 
-            const gameId = g.id
-            const dayNum = Number(g.current_day || 1)
+            const gameId = g.id;
+            const dayNum = Number(g.current_day || 1);
 
             const [[ph]] = await conn.query(
                 `SELECT id FROM phases
-        WHERE game_id=? AND day_number=? AND phase='day'
-        ORDER BY id DESC LIMIT 1`, [gameId, dayNum]
-            )
-            if (!ph) { await conn.rollback(); setRoomState(T, { finalizingDay: false }); return }
-            const phaseId = ph.id
+       WHERE game_id=? AND day_number=? AND phase='day'
+       ORDER BY id DESC LIMIT 1`, [gameId, dayNum]
+            );
+            if (!ph) { await conn.rollback(); setRoomState(T, { finalizingDay: false }); return; }
+            const phaseId = ph.id;
 
             // เติม skip ให้คนที่ยังไม่โหวต
             await conn.query(`
@@ -686,107 +708,192 @@ export function initSocket(server, options = {}) {
            SELECT 1 FROM votes v
             WHERE v.phase_id=? AND v.actor_player_id = gp.id
          )
-    `, [phaseId, gameId, phaseId])
+    `, [phaseId, gameId, phaseId]);
 
-            // ดึงผลรวม
+            // รวมผล
             const [rows] = await conn.query(`
       SELECT target_player_id, COUNT(*) AS votes
         FROM votes
        WHERE phase_id=?
        GROUP BY target_player_id
-    `, [phaseId])
+    `, [phaseId]);
 
-            // หา max เฉพาะ target != null
-            const nonNull = rows.filter(r => r.target_player_id !== null)
-            let winnerId = null
+            // หา winner (ไม่นับ NULL = ข้าม)
+            const nonNull = rows.filter(r => r.target_player_id !== null);
+            let winnerId = null;
             if (nonNull.length > 0) {
-                const max = Math.max(...nonNull.map(r => Number(r.votes)))
-                const top = nonNull.filter(r => Number(r.votes) === max)
-                if (top.length === 1) winnerId = Number(top[0].target_player_id)
+                const max = Math.max(...nonNull.map(r => Number(r.votes)));
+                const top = nonNull.filter(r => Number(r.votes) === max);
+                if (top.length === 1) winnerId = Number(top[0].target_player_id);
             }
-            const tied = (winnerId === null) // เสมอ หรือไม่มีคนถูกโหวต
+            const tied = (winnerId === null);
 
-            // เคลียร์สรุปรอบเก่า (กันซ้ำ)
-            await conn.query(`DELETE FROM vote_results WHERE phase_id=?`, [phaseId])
-
-            // บันทึกผลรวม (รวมแถว skip ด้วย target=NULL)
+            await conn.query(`DELETE FROM vote_results WHERE phase_id=?`, [phaseId]);
             if (rows.length) {
-                const vals = rows.flatMap(r => [gameId, phaseId, r.target_player_id, Number(r.votes), (winnerId && r.target_player_id === winnerId) ? 1 : 0])
+                const vals = rows.flatMap(r => [
+                    gameId, phaseId, r.target_player_id, Number(r.votes), (winnerId && r.target_player_id === winnerId) ? 1 : 0
+                ]);
                 await conn.query(
                     `INSERT INTO vote_results (game_id, phase_id, target_player_id, votes, is_winner)
          VALUES ${rows.map(() => '(?,?,?,?,?)').join(',')}`, vals
-                )
+                );
             }
 
-            // ถ้ามีผู้ชนะ → ฆ่า
+            // ตรวจว่า Winner คือ Madman ไหม
+            let madmanExecuted = false;
             if (winnerId !== null) {
+                const [[w]] = await conn.query(`
+        SELECT UPPER(r.code) AS role_code
+        FROM game_players gp JOIN roles r ON r.id=gp.role_id
+        WHERE gp.id=? LIMIT 1
+      `, [winnerId]);
+                madmanExecuted = String(w?.role_code || '') === 'MADMAN';
+
+                // ฆ่าผู้ชนะโหวต (อาจเป็น Madman)
                 await conn.query(
                     `UPDATE game_players SET is_alive=0 WHERE id=? AND game_id=? AND is_alive=1`,
                     [winnerId, gameId]
-                )
-                // (ออปชัน) บันทึกลงตาราง deaths ถ้ามี
-                // await conn.query(`INSERT INTO deaths(...) VALUES(...)`)
+                );
             }
 
-            // ปิดเฟส day
+            // ปิด day
             await conn.query(
                 `UPDATE phases SET ended_at=NOW()
         WHERE game_id=? AND day_number=? AND phase='day' AND ended_at IS NULL`,
                 [gameId, dayNum]
-            )
+            );
 
-            // เปิด night ของ “วันถัดไป” + อัปเดต games
-            const nextDay = dayNum + 1
+            // เปิด night วันถัดไป (ล่วงหน้า) + อัปเดต games
+            const nextDay = dayNum + 1;
             await conn.query(`
       INSERT INTO phases (game_id, day_number, phase, started_at)
       VALUES (?, ?, 'night', NOW())
       ON DUPLICATE KEY UPDATE started_at = COALESCE(started_at, VALUES(started_at)), ended_at=NULL
-    `, [gameId, nextDay])
+    `, [gameId, nextDay]);
+            await conn.query(`UPDATE games SET current_phase='night', current_day=? WHERE id=?`, [nextDay, gameId]);
 
-            await conn.query(`UPDATE games SET current_phase='night', current_day=? WHERE id=?`, [nextDay, gameId])
+            await conn.commit();
 
-            await conn.commit()
-
-            // แจ้ง overlay สรุปผลก่อนเข้าสู่กลางคืน
-            clearDayTimer(T)
-            setRoomState(T, { dayTimer: null, dayEndAt: null, finalizingDay: false })
-
-            // ✅ ให้รายชื่อรีเฟรชทันที (คนที่ถูกโหวตตาย)
-            io.to(T).emit('players:update', { token: T, reason: 'vote-elimination', ts: Date.now() })
+            // แจ้ง overlay สรุปผล
+            clearDayTimer(T);
+            setRoomState(T, { dayTimer: null, dayEndAt: null, finalizingDay: false });
 
             const summary = {
-                token: T,
-                dayNumber: dayNum,
+                token: T, dayNumber: dayNum,
                 winnerId, tied,
-                results: rows.map(r => ({ targetId: r.target_player_id, votes: Number(r.votes), isWinner: (winnerId && r.target_player_id === winnerId) ? 1 : 0 })),
+                results: rows.map(r => ({
+                    targetId: r.target_player_id,
+                    votes: Number(r.votes),
+                    isWinner: (winnerId && r.target_player_id === winnerId) ? 1 : 0
+                })),
                 ts: Date.now()
-            }
-            io.to(T).emit('day:summary', summary)
+            };
+            io.to(T).emit('day:summary', summary);
 
-            // เว้นช่วงสั้น ๆ ให้ overlay แสดง (เช่น 3 วิ) แล้วประกาศ night + เริ่มลำดับกลางคืน
-            setTimeout(async () => {
-                io.to(T).emit('phase:started', {
-                    token: T,
-                    phase: 'night',
-                    dayNumber: nextDay,
-                    startedAt: new Date().toISOString(),
-                    ts: Date.now()
-                })
+            // ✅ รอให้ overlay โชว์ แล้วค่อยตัดสินใจ "จบเกม" หรือ "เข้ากลางคืน"
+            setTimeout(() => {
+                (async () => {
+                    // 1) Madman ถูกโหวตออก -> ชนะทันที
+                    const endedByMadman = await maybeEndGame(T, { madmanExecuted });
+                    if (endedByMadman) return;
 
-                try {
-                    if (globalThis.runNight) await globalThis.runNight(io, T)
-                } catch (e) { console.error('runNight error', e) }
-            }, 10000)
+                    // 2) ถ้ายังไม่จบ -> เช็คทีมหลังตาย/ติดเชื้อแล้ว
+                    const endedByTeams = await maybeEndGame(T);
+                    if (endedByTeams) return;
+
+                    // 3) ยังไม่จบ -> เข้ากลางคืนวันใหม่
+                    io.to(T).emit('phase:started', {
+                        token: T, phase: 'night', dayNumber: nextDay,
+                        startedAt: new Date().toISOString(), ts: Date.now()
+                    });
+                    try { if (globalThis.runNight) await globalThis.runNight(io, T); }
+                    catch (e) { console.error('runNight error', e); }
+                })().catch(console.error);
+            }, 3000);
         } catch (e) {
-            try { await conn.rollback() } catch { }
-            console.error('finalizeDayAndStartNight error:', e)
-            setRoomState(T, { finalizingDay: false })
+            try { await conn.rollback(); } catch { }
+            console.error('finalizeDayAndStartNight error:', e);
+            setRoomState(T, { finalizingDay: false });
         } finally {
-            conn.release()
+            conn.release();
         }
     }
 
     globalThis.finalizeDayAndStartNight = finalizeDayAndStartNight;
+
+    // ===== Win check utils =====
+    async function getAliveTeamCounts(conn, gameId) {
+        const [[row]] = await conn.query(`
+    SELECT
+      SUM(CASE WHEN r.is_zombie=1 THEN 1 ELSE 0 END) AS zombies,
+      SUM(CASE WHEN r.is_zombie=0 THEN 1 ELSE 0 END) AS humans
+    FROM game_players gp
+    JOIN roles r ON r.id = gp.role_id
+    WHERE gp.game_id=? AND gp.is_alive=1
+  `, [gameId]);
+        return {
+            zombies: Number(row?.zombies || 0),
+            humans: Number(row?.humans || 0),
+        };
+    }
+
+    async function maybeEndGame(token, { madmanExecuted = false } = {}) {
+        const T = String(token).toUpperCase();
+        const conn = await pool.getConnection();
+        try {
+            await conn.beginTransaction();
+
+            const [[g]] = await conn.query(
+                `SELECT id, status FROM games WHERE name=? LIMIT 1`, [T]
+            );
+            if (!g) { await conn.rollback(); return false; }
+            if (g.status === 'ended') { await conn.rollback(); return false; }
+
+            const gameId = g.id;
+
+            // 1) Madman ถูกโหวตออก -> ชนะทันที
+            if (madmanExecuted) {
+                await conn.query(`UPDATE games SET status='ended' WHERE id=?`, [gameId]);
+                await conn.commit();
+                io.to(T).emit('game:ended', {
+                    token: T, winner: 'MADMAN', reason: 'MADMAN_EXECUTED', ts: Date.now(),
+                });
+                return true;
+            }
+
+            // 2) เช็คทีมหลังจบคืน/หลังมีคนตายจากโหวต
+            const { zombies: Z, humans: H } = await getAliveTeamCounts(conn, gameId);
+
+            // Zombie ≥ Human -> Zombie ชนะ
+            if (Z > 0 && Z >= H) {
+                await conn.query(`UPDATE games SET status='ended' WHERE id=?`, [gameId]);
+                await conn.commit();
+                io.to(T).emit('game:ended', {
+                    token: T, winner: 'ZOMBIE', reason: 'ZOMBIE_OUTNUMBER', zombies: Z, humans: H, ts: Date.now(),
+                });
+                return true;
+            }
+
+            // Zombie หมด -> Human ชนะ
+            if (Z === 0) {
+                await conn.query(`UPDATE games SET status='ended' WHERE id=?`, [gameId]);
+                await conn.commit();
+                io.to(T).emit('game:ended', {
+                    token: T, winner: 'HUMAN', reason: 'NO_ZOMBIE_LEFT', zombies: Z, humans: H, ts: Date.now(),
+                });
+                return true;
+            }
+
+            await conn.rollback(); // ยังไม่จบเกม
+            return false;
+        } catch (e) {
+            try { await conn.rollback(); } catch { }
+            console.error('maybeEndGame error:', e);
+            return false;
+        } finally {
+            conn.release();
+        }
+    }
 
     // ====== Socket handlers ======
     io.on('connection', (socket) => {

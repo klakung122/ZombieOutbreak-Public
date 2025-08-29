@@ -422,3 +422,100 @@
         animation: none !important;
     }
 }
+
+/* ===== Dead Overlay ===== */
+.dead-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, .55);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 6000;
+    /* ต่ำกว่าผลโหวต (9999) เพื่อไม่บัง */
+    animation: dead-backdrop-in 220ms ease both;
+}
+
+.dead-card {
+    width: min(92vw, 360px);
+    background: #0e0e0f;
+    color: #fff;
+    border-radius: 18px;
+    padding: 24px 20px;
+    position: relative;
+    overflow: hidden;
+    background-clip: padding-box;
+    will-change: transform, opacity;
+    backface-visibility: hidden;
+    transform: translateZ(0);
+    animation: dead-card-in 280ms cubic-bezier(.16, 1, .3, 1) both;
+}
+
+/* เงาใช้ pseudo-element คลิปตามโค้ง ป้องกันเงาสี่เหลี่ยมล้น */
+.dead-card::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, .45);
+}
+
+.dead-title {
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: .2px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.dead-title::before {
+    content: "☠️";
+    font-size: 22px;
+    line-height: 1;
+}
+
+.dead-sub {
+    margin-top: 6px;
+    font-size: 15px;
+    opacity: .9;
+}
+
+.dead-desc {
+    margin-top: 10px;
+    font-size: 14px;
+    opacity: .8;
+}
+
+@keyframes dead-backdrop-in {
+    from {
+        opacity: 0
+    }
+
+    to {
+        opacity: 1
+    }
+}
+
+@keyframes dead-card-in {
+    0% {
+        opacity: 0;
+        transform: translateY(12px) scale(.96)
+    }
+
+    100% {
+        opacity: 1;
+        transform: translateY(0) scale(1)
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .dead-overlay {
+        animation: none !important;
+    }
+
+    .dead-card {
+        animation: none !important;
+    }
+}

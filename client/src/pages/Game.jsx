@@ -8,6 +8,7 @@ import { CountdownCircleTimer } from "react-countdown-circle-timer"
 import NightDirector from '../components/phase/NightDirector'
 import DayDirector from '../components/phase/DayDirector'
 import VoteResultsOverlay from '../components/VoteResultsOverlay'
+import DeadOverlay from '../components/phase/DeadOverlay'
 import { playSfx, playMorningSequence, playRoleSfx } from '../utils/sfx'
 
 const API_BASE = import.meta.env.VITE_API_BASE
@@ -77,7 +78,8 @@ function Game({ token }) {
     };
 
     // เหนือ useEffect ที่ผูก socket
-    const selfId = info?.id ?? session?.playerId ?? null;
+    const selfId = info?.id ?? session?.playerId ?? null
+    const isAlive = Number(info?.is_alive) === 1
 
     const tokenRef = useRef(token.toUpperCase());
     useEffect(() => { tokenRef.current = token.toUpperCase(); }, [token]);
@@ -534,7 +536,7 @@ function Game({ token }) {
                     phase={phase}
                     getNowMs={nowMs}
                     myRole={info?.role_code}
-                    isAlive={Number(info?.is_alive) === 1}
+                    isAlive={isAlive}
                     players={players}
                     meId={selfId}
                 />
@@ -545,12 +547,14 @@ function Game({ token }) {
                     token={token}
                     phase={phase}
                     getNowMs={nowMs}
-                    isAlive={Number(info?.is_alive) === 1}
+                    isAlive={isAlive}
                     players={players}
                     meId={selfId}
                     currentDay={currentDay}
                 />
             )}
+
+            {gameStatus === 'game' && !isAlive && <DeadOverlay isOpen />}
 
             <ModalWrapper isOpen={Popup} onClose={closePopup}>
                 <div className="role">

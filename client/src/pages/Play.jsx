@@ -1,6 +1,7 @@
 import { useEffect, useState, useMemo } from 'react'
 import Player from './Player'
 import Game from './Game'
+import WinScreen from '../components/WinScreen'
 import { socket } from '../socket'
 import { useParams, useNavigate } from 'react-router-dom'
 import axios from 'axios'
@@ -13,21 +14,21 @@ function Play() {
     const { token: raw } = useParams()
     const token = useMemo(() => (raw || '').toUpperCase(), [raw])
     const navigate = useNavigate()
-    const [phase, setPhase] = useState('lobby') // 'lobby' | 'game'
+    const [phase, setPhase] = useState('lobby') // 'lobby' | 'game' | 'ended'
 
-    // validate token
+    // ⬇️ เก็บข้อมูลจบเกม
+    const [winInfo, setWinInfo] = useState(null);  // { winner, reason, dayNumber }
+    const [winPlayers, setWinPlayers] = useState([]); // players ตอนจบ
+
     useEffect(() => {
         if (!isValidToken(token)) navigate('/', { replace: true })
     }, [token, navigate])
 
-    // join socket room เมื่อรู้ token และมี session
+    // join room
     useEffect(() => {
         const s = getPlayerSession(token)
-        if (s?.playerId) {
-            socket.emit('room:join', token) // ให้ server ฟัง 'room:join'
-        }
+        if (s?.playerId) socket.emit('room:join', token)
 
-        // เผื่อหลุดแล้วต่อใหม่ ให้ join อีกครั้ง
         const onConnect = () => {
             const ss = getPlayerSession(token)
             if (ss?.playerId) socket.emit('room:join', token)
@@ -36,46 +37,70 @@ function Play() {
         return () => socket.off('connect', onConnect)
     }, [token])
 
-    // รับสัญญาณเริ่มเกม
+    // start → game
     useEffect(() => {
         const onStarted = (msg) => {
             if (msg?.token?.toUpperCase() !== token) return
             setPhase('game')
+            setWinInfo(null)            // เคลียร์ข้อมูลเก่า
+            setWinPlayers([])
         }
         socket.on('game:started', onStarted)
         return () => socket.off('game:started', onStarted)
     }, [token])
 
-    // เช็กสถานะจาก API ตอนเข้าเพจ/เปลี่ยนห้อง
+    // ended → win screen
+    useEffect(() => {
+        const onEnded = async (msg) => {
+            if (msg?.token?.toUpperCase() !== token) return
+            setPhase('ended')
+            setWinInfo({
+                winner: msg?.winner || 'HUMAN',
+                reason: msg?.reason || '',
+                dayNumber: msg?.dayNumber ?? null,
+            })
+            try {
+                const { data } = await axios.get(`${API_BASE}/api/games/${token}/players`)
+                setWinPlayers(Array.isArray(data?.players) ? data.players : [])
+            } catch { setWinPlayers([]) }
+        }
+        socket.on('game:ended', onEnded)
+        return () => socket.off('game:ended', onEnded)
+    }, [token])
+
+    // initial status
     useEffect(() => {
         let alive = true
             ; (async () => {
                 try {
                     const { data } = await axios.get(`${API_BASE}/api/games/${token}/status`)
                     if (!alive) return
-
                     if (!data?.ok) return navigate('/', { replace: true })
 
                     const status = data.status
-                    const ended = status === 'ended'
                     const lobby = status === 'lobby'
                     const inProgress = status === 'pending' || status === 'game'
+                    const ended = status === 'ended'
 
-                    if (ended) return navigate('/', { replace: true })
-
-                    if (inProgress) {
-                        // เกมเริ่มแล้ว ต้องมี session
+                    if (ended) {
+                        setPhase('ended')
+                        // ถ้าต้องการลองดึงผลจบเกมจาก API แยก (ถ้ามี) ก็ทำที่นี่
+                        try {
+                            const { data: p } = await axios.get(`${API_BASE}/api/games/${token}/players`)
+                            setWinPlayers(Array.isArray(p?.players) ? p.players : [])
+                        } catch { }
+                        // winner/reason อาจไม่ได้จาก endpoint นี้ — ปล่อยเป็น default ได้
+                        setWinInfo(v => v || { winner: 'HUMAN', reason: 'เกมจบแล้ว', dayNumber: null })
+                    } else if (inProgress) {
                         const session = getPlayerSession(token)
                         if (!session) return navigate('/', { replace: true })
-                        setPhase('game') // ใช้ 'game' ให้ตรงกับ socket
+                        setPhase('game')
                     } else if (lobby) {
                         setPhase('lobby')
                     } else {
-                        // เฟสอื่น ๆ ยังไม่รองรับ
                         navigate('/', { replace: true })
                     }
-                } catch (e) {
-                    console.error(e)
+                } catch {
                     navigate('/', { replace: true })
                 }
             })()
@@ -89,9 +114,25 @@ function Play() {
         }
     }, [phase, token, navigate])
 
-    return phase === 'lobby'
-        ? <Player token={token} onStart={() => setPhase('game')} />
-        : <Game token={token} />
+    // ⬇️ สลับจอด้วย phase
+    if (phase === 'lobby') {
+        return <Player token={token} onStart={() => setPhase('game')} />
+    }
+
+    if (phase === 'ended') {
+        return (
+            <WinScreen
+                winner={winInfo?.winner}
+                reason={winInfo?.reason}
+                dayNumber={winInfo?.dayNumber}
+                players={winPlayers}
+                onExit={() => navigate('/', { replace: true })}
+            />
+        )
+    }
+
+    // phase === 'game'
+    return <Game token={token} />
 }
 
 export default Play
