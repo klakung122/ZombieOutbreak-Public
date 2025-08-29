@@ -45,6 +45,15 @@ export default function DayDirector({
         [token, meId, currentDay]
     )
 
+    useEffect(() => {
+        const onDaySummary = ({ token: t }) => {
+            if (!sameRoom(t)) return;
+            setLocked(true); // สรุปผลแล้ว วันนี้โหวตไม่ได้แล้ว
+        };
+        socket.on('day:summary', onDaySummary);
+        return () => socket.off('day:summary', onDaySummary);
+    }, [sameRoom]);
+
     // เมื่อ voteKey (วัน) เปลี่ยน ให้โหลดสถานะโหวตของ "วันนั้น" ใหม่
     useEffect(() => {
         if (phase !== 'day') return
@@ -240,6 +249,11 @@ export default function DayDirector({
             reverseButtons: true,
             focusConfirm: true,
         })
+
+        if (isTimeUp) {
+            await Swal.fire({ icon: 'info', title: 'หมดเวลาโหวตแล้ว', timer: 900, showConfirmButton: false })
+            return
+        }
         confirmOpenRef.current = false
         if (!isConfirmed) { setSelectedId(null); return }
         await submitVote(id ?? null)
@@ -267,15 +281,19 @@ export default function DayDirector({
 
                 {endAt && displayRemain > 0 ? (
                     <CountdownCircleTimer
-                        key={`${endAt}-${visBump}`}          // รีซิงก์เมื่อแท็บกลับมา
+                        key={`${endAt}-${visBump}`}
                         isPlaying
-                        duration={180}                       // 3 นาที
-                        initialRemainingTime={displayRemain} // เริ่มจากเวลาที่เหลือจริง (clamp แล้ว)
+                        duration={180}
+                        initialRemainingTime={displayRemain}
                         size={170}
                         strokeWidth={12}
                         colors="#616161"
                         trailColor="rgba(0,0,0,.12)"
-                        onComplete={() => ({ shouldRepeat: false })}
+                        onComplete={() => {
+                            // บอกเซิร์ฟเวอร์ให้สรุปวันได้เลย (ป้องกันกรณี server timer หลุด sync)
+                            socket.emit('day:timeup', { token });
+                            return { shouldRepeat: false };
+                        }}
                     >
                         {({ remainingTime }) => {
                             const m = String(Math.floor(remainingTime / 60)).padStart(2, '0');
@@ -301,7 +319,9 @@ export default function DayDirector({
                     allowSkip={true}
                     skipLabel="ข้าม"
                     skipPosition="top"
-                    onSkip={() => { setSelectedId('__SKIP__'); setTimeout(() => confirmAndVote(null), 0); }}
+                    onSkip={() => {
+                        setTimeout(() => confirmAndVote(null), 0);
+                    }}
                 />
             </div>
         </div>

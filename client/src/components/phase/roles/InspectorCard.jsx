@@ -95,8 +95,12 @@ export default function InspectorCard({
                 setOvName(targetName)
                 setOvOpen(true)                          // เปิด overlay (จะปิดเองใน 5 วิ)
 
-                // เร่งไปบทถัดไปทันที
-                socket.emit('role:advance', { token, roleCode: 'INSPECTOR' })
+                // ปล่อยให้ overlay วาดลงจออย่างน้อย 1-2 เฟรมก่อน แล้วค่อยบอกเซิร์ฟเวอร์ไปต่อ
+                requestAnimationFrame(() => {
+                    requestAnimationFrame(() => {
+                        socket.emit('role:advance', { token, roleCode: 'INSPECTOR' })
+                    })
+                })
             } else {
                 await Swal.fire({ icon: 'error', title: 'บันทึกไม่สำเร็จ', text: data?.error || 'โปรดลองอีกครั้ง' })
                 setSelectedId(null)

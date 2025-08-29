@@ -56,7 +56,7 @@
 }
 
 .winpage__card {
-    width: min(480px, 92vw);
+    width: min(350px);
     background: #0f0f12;
     color: #fff;
     border: 1px solid rgba(255, 255, 255, .06);

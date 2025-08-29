@@ -1,18 +1,6 @@
 // actions.hunter.js
 import pool from '../db.js'
 
-/**
- * POST /api/games/:token/actions/hunter
- * body: { actorId:number, targetId:number }
- *
- * กติกา:
- *  - ทำได้เฉพาะ "กลางคืน"
- *  - actor ต้องเป็น HUNTER, ยังมีชีวิต, และ bullets_remaining > 0
- *  - target ต้องอยู่เกมเดียวกัน, ยังมีชีวิต, และห้ามยิงตัวเอง
- *  - ยิงสำเร็จ: หักกระสุน 1 นัด (1 ครั้ง/เกม), target ตายทันที (deaths: SHOT)
- *  - กันยิงซ้ำทั้งเกม: ถ้ามี action 'SHOOT' ของ hunter คนนี้ในเกมนี้แล้ว → ปฏิเสธ
- *  - ล็อกแถว (FOR UPDATE) กันกดย้ำ/ชนกันในเวลาเดียวกัน
- */
 export async function hunterShoot(req, res) {
     const conn = await pool.getConnection()
     try {
@@ -42,19 +30,19 @@ export async function hunterShoot(req, res) {
         const dayNum = Number(g.current_day || 1)
         const [[ph]] = await conn.query(
             `SELECT id, ended_at FROM phases
-       WHERE game_id=? AND day_number=? AND phase='night'
-       ORDER BY id DESC LIMIT 1`,
+             WHERE game_id=? AND day_number=? AND phase='night'
+             ORDER BY id DESC LIMIT 1`,
             [g.id, dayNum]
         )
         if (!ph || ph.ended_at) {
             await conn.rollback(); return res.status(400).json({ ok: false, error: 'คืนนี้สิ้นสุดแล้ว' })
         }
 
-        // ===== กันยิงซ้ำทั้งเกม
+        // ===== กันยิงซ้ำทั้งเกม (1 นัด/เกม)
         const [[shotBefore]] = await conn.query(
             `SELECT COUNT(*) AS c
-         FROM actions
-        WHERE game_id=? AND actor_player_id=? AND action_type='SHOOT'`,
+             FROM actions
+             WHERE game_id=? AND actor_player_id=? AND action_type='SHOOT'`,
             [g.id, actorId]
         )
         if (Number(shotBefore?.c || 0) > 0) {
@@ -62,16 +50,16 @@ export async function hunterShoot(req, res) {
             return res.status(400).json({ ok: false, error: 'คุณยิงไปแล้วในเกมนี้ (ยิงได้ 1 ครั้ง/เกม)' })
         }
 
-        // ===== ล็อกแถว actor + target ป้องกัน race
+        // ===== ล็อก actor + target ป้องกัน race
         const [[actor]] = await conn.query(
-            `SELECT gp.id, gp.is_alive, gp.bullets_remaining, r.code AS role_code
-         FROM game_players gp
-         JOIN roles r ON r.id = gp.role_id
-        WHERE gp.id=? AND gp.game_id=? LIMIT 1 FOR UPDATE`,
+            `SELECT gp.id, gp.is_alive, gp.bullets_remaining, UPPER(r.code) AS role_code
+             FROM game_players gp
+             JOIN roles r ON r.id = gp.role_id
+             WHERE gp.id=? AND gp.game_id=? LIMIT 1 FOR UPDATE`,
             [actorId, g.id]
         )
         if (!actor) { await conn.rollback(); return res.status(404).json({ ok: false, error: 'ไม่พบผู้เล่น (actor)' }) }
-        if (String(actor.role_code).toUpperCase() !== 'HUNTER') {
+        if (actor.role_code !== 'HUNTER') {
             await conn.rollback(); return res.status(403).json({ ok: false, error: 'ต้องเป็น Hunter เท่านั้น' })
         }
         if (Number(actor.is_alive) !== 1) {
@@ -83,8 +71,8 @@ export async function hunterShoot(req, res) {
 
         const [[target]] = await conn.query(
             `SELECT id, is_alive
-         FROM game_players
-        WHERE id=? AND game_id=? LIMIT 1 FOR UPDATE`,
+             FROM game_players
+             WHERE id=? AND game_id=? LIMIT 1 FOR UPDATE`,
             [targetId, g.id]
         )
         if (!target) { await conn.rollback(); return res.status(404).json({ ok: false, error: 'ไม่พบเป้าหมาย' }) }
@@ -92,53 +80,33 @@ export async function hunterShoot(req, res) {
             await conn.rollback(); return res.status(400).json({ ok: false, error: 'เลือกได้เฉพาะผู้เล่นที่ยังมีชีวิต' })
         }
 
-        // ===== บันทึก action (ครั้งแรกของเกมเท่านั้น)
+        // ===== บันทึก action เท่านั้น (ยังไม่หักกระสุน/ยังไม่ฆ่าตอนนี้)
         await conn.query(
             `INSERT INTO actions (game_id, phase_id, actor_player_id, target_player_id, action_type)
-       VALUES (?,?,?,?, 'SHOOT')`,
+             VALUES (?,?,?,?, 'SHOOT')`,
             [g.id, ph.id, actorId, targetId]
-        )
-
-        // ===== หักกระสุน 1 นัด
-        await conn.query(
-            `UPDATE game_players
-          SET bullets_remaining = bullets_remaining - 1
-        WHERE id=? AND game_id=? AND bullets_remaining > 0`,
-            [actorId, g.id]
-        )
-
-        // ===== ยิงตายทันที
-        await conn.query(
-            `UPDATE game_players SET is_alive=0 WHERE id=? AND game_id=?`,
-            [targetId, g.id]
-        )
-
-        await conn.query(
-            `INSERT INTO deaths (game_id, player_id, phase_id, cause, role_revealed)
-       VALUES (?, ?, ?, 'SHOT', 1)`,
-            [g.id, targetId, ph.id]
         )
 
         await conn.commit()
 
-        // ===== broadcast & auto-advance
+        // ===== broadcast แบบไม่ประกาศการตาย (แค่บอกว่า hunter ยิงแล้ว เผื่อ UI จะรีเฟรช)
         const io = globalThis.appIo || null
-        const ts = Date.now()
         if (io) {
             io.to(token).emit('players:update', {
                 token,
                 reason: 'hunter-shot',
-                playerId: targetId,
-                is_alive: 0,
-                ts,
+                actorId,
+                targetId,
+                ts: Date.now(),
             })
         }
 
+        // ===== ให้คิวกลางคืนพิจารณา "ไปต่อ" ถ้ายิงครบคนบทนี้แล้ว
         try {
             if (typeof globalThis.tryAdvanceAfterAction === 'function') {
                 await globalThis.tryAdvanceAfterAction({ token, roleCode: 'HUNTER' })
             }
-        } catch { }
+        } catch { /* ignore */ }
 
         return res.json({
             ok: true,
@@ -159,10 +127,6 @@ export async function hunterShoot(req, res) {
     }
 }
 
-/**
- * GET /api/games/:token/actions/hunter?actorId=123
- * ใช้เช็คสถานะกระสุน/เป้าหมายล่าสุดของ hunter คนนี้
- */
 export async function getMyHunterStatus(req, res) {
     const conn = await pool.getConnection()
     try {

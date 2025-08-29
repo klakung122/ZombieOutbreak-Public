@@ -33,7 +33,7 @@ const masters = Object.fromEntries(
 
 let _unlocked = false;
 let _listenersAttached = false;
-let _enabled = true;
+let _enabled = false; // เริ่มแบบปิดเสียงไว้ก่อน ปลอดภัยกว่า
 
 // de-bounce map
 const _lastPlayAt = new Map();

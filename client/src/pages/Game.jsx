@@ -9,7 +9,7 @@ import NightDirector from '../components/phase/NightDirector'
 import DayDirector from '../components/phase/DayDirector'
 import VoteResultsOverlay from '../components/VoteResultsOverlay'
 import DeadOverlay from '../components/phase/DeadOverlay'
-import { playSfx, playMorningSequence, playRoleSfx } from '../utils/sfx'
+import { playSfx, playMorningSequence, playRoleSfx, setSfxEnabled } from '../utils/sfx'
 
 const API_BASE = import.meta.env.VITE_API_BASE
 
@@ -59,6 +59,7 @@ function Game({ token }) {
     const [voteOverlayOpen, setVoteOverlayOpen] = useState(false);
     const [voteOverlayData, setVoteOverlayData] = useState({ results: [], winnerId: null, tied: false });
     const voteOverlayTimerRef = useRef(null);
+    const lastVoteOverlayTsRef = useRef(0);
     useEffect(() => () => clearTimeout(voteOverlayTimerRef.current), []);
 
     const daySfxPlayedRef = useRef(false) // กันเสียงตอนเช้าซ้ำ
@@ -88,6 +89,17 @@ function Game({ token }) {
     useEffect(() => { selfIdRef.current = selfId; }, [selfId]);
 
     const sameRoom = useCallback((t) => String(t || '').toUpperCase() === tokenRef.current, []);
+
+    // 2.1) ตั้งค่าเริ่มจาก session ทันทีที่ mount (กันเสียงหลุดก่อนรู้ผลจาก API)
+    useEffect(() => {
+        setSfxEnabled(!!(session?.isHost === true))
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [])  // run ครั้งเดียวตอน mount
+
+    // 2.2) อัปเดตตามผลจริงจากแบ็กเอนด์ (เมื่อ info มา / host เปลี่ยน)
+    useEffect(() => {
+        setSfxEnabled(!!isHost)
+    }, [isHost])
 
     // ✅ ล้าง timer ตอน unmount ครั้งเดียว
     useEffect(() => {
@@ -302,6 +314,11 @@ function Game({ token }) {
                 loadPlayers()
                 return
             }
+
+            if (msg.reason === 'death' || msg.reason === 'vote-summary') {
+                Promise.all([refresh(), loadPlayers()]);
+                return;
+            }
             Promise.all([refresh(), checkAllReady(), loadPlayers()])
         }
 
@@ -331,13 +348,23 @@ function Game({ token }) {
 
             // กันลืมปิด ถ้า server ช้ากว่าปกติ
             clearTimeout(voteOverlayTimerRef.current);
-            voteOverlayTimerRef.current = setTimeout(() => setVoteOverlayOpen(false), 5000);
+            voteOverlayTimerRef.current = setTimeout(() => setVoteOverlayOpen(false), 10000);
         };
 
         // 2) รองรับรูปแบบ "day:summary" (จาก finalizeDayAndStartNight)
-        const onDaySummary = (msg) => {
+        // แทนที่ onDaySummary เดิม
+        const onDaySummary = async (msg) => {
             if (!sameRoom(msg?.token)) return;
-            // msg: { results:[{targetId, votes, isWinner}], winnerId, tied, dayNumber }
+
+            // กันแพ็กเก็ตเก่า/ซ้ำ (เช่น สลับแท็บกลับมา)
+            const ts = Number(msg?.ts || 0);
+            if (ts && ts < lastVoteOverlayTsRef.current) return;
+            lastVoteOverlayTsRef.current = ts || Date.now();
+
+            // 1) ดึงสถานะล่าสุดก่อนโชว์ overlay (จะเห็น is_alive เปลี่ยนทันที)
+            await Promise.all([refresh(), loadPlayers()]);
+
+            // 2) โชว์ overlay
             setVoteOverlayData({
                 results: Array.isArray(msg?.results) ? msg.results : [],
                 winnerId: msg?.winnerId ?? null,
@@ -345,8 +372,9 @@ function Game({ token }) {
             });
             setVoteOverlayOpen(true);
 
+            // 3) ปิดเองสอดคล้อง backend (server ดีเลย์ ~3000ms ก่อนเริ่ม night)
             clearTimeout(voteOverlayTimerRef.current);
-            voteOverlayTimerRef.current = setTimeout(() => setVoteOverlayOpen(false), 10000);
+            voteOverlayTimerRef.current = setTimeout(() => setVoteOverlayOpen(false), 3400);
         };
 
         const onPhaseStarted = (msg) => {
@@ -539,6 +567,7 @@ function Game({ token }) {
                     isAlive={isAlive}
                     players={players}
                     meId={selfId}
+                    isHost={isHost}
                 />
             )}
 

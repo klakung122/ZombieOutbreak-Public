@@ -4,7 +4,7 @@ import { socket } from '../../socket'
 import RoleCardByCode from './RoleCardByCode'
 import { playRoleSfx } from '../../utils/sfx'
 
-export default function NightDirector({ token, phase, getNowMs, myRole, isAlive = true, players = [], meId, }) {
+export default function NightDirector({ token, phase, getNowMs, myRole, isAlive = true, players = [], meId, isHost = false, }) {
     const safeNowMs = useCallback(() => {
         try {
             const v = getNowMs ? getNowMs() : Date.now()
@@ -18,6 +18,13 @@ export default function NightDirector({ token, phase, getNowMs, myRole, isAlive 
     const [roleTick, setRoleTick] = useState(0)
     const lastBeginSigRef = useRef(null)
     const lastSleepSigRef = useRef(null)
+    const delayedCloseRef = useRef(null)       // ⬅️ ไว้เก็บ timeout ปิดช้า (INSPECTOR)
+    const INSPECTOR_GRACE_MS = 5000            // ⬅️ หน่วง 5 วิ
+
+    const inspectorSleepAtRef = useRef(0)
+    const isInspectorGrace = useCallback(() => {
+        return Date.now() - inspectorSleepAtRef.current < INSPECTOR_GRACE_MS
+    }, [])
 
     const AUDIENCE = useMemo(() => ({
         POLICE: ['POLICE'],
@@ -43,13 +50,15 @@ export default function NightDirector({ token, phase, getNowMs, myRole, isAlive 
     useEffect(() => {
         const onBegin = ({ token: t, roleCode, endAt }) => {
             if (!sameRoom(t)) return
+            // ถ้ามีคิวปิดค้างอยู่ (จาก inspector รอบก่อน) ให้ยกเลิกก่อน
+            if (delayedCloseRef.current) { clearTimeout(delayedCloseRef.current); delayedCloseRef.current = null }
             setRoleCode(roleCode || null)
             setRoleEndAt(Number(endAt) || null)
             // โชว์เฉพาะคนที่เป็นบทนั้นและยังมีชีวิต
             setOpen(isAlive && isAudience(roleCode))
             const sig = `${String(roleCode || '').toUpperCase()}:${Number(endAt) || 0}`
             if (sig !== lastBeginSigRef.current) {
-                playRoleSfx(roleCode, 'wake')
+                if (isHost) playRoleSfx(roleCode, 'wake')
                 lastBeginSigRef.current = sig
                 lastSleepSigRef.current = null
             }
@@ -57,30 +66,52 @@ export default function NightDirector({ token, phase, getNowMs, myRole, isAlive 
 
         const onCancel = ({ token: t }) => {
             if (!sameRoom(t)) return
+            // ถ้าอยู่ในช่วงผ่อนผันของ Inspector → รอให้ครบ 5 วิค่อยปิด
+            if (isInspectorGrace()) {
+                if (delayedCloseRef.current) return // มีตัวตั้งปิดอยู่แล้ว ไม่ทำซ้ำ
+                delayedCloseRef.current = setTimeout(() => {
+                    setOpen(false); setRoleCode(null); setRoleEndAt(null)
+                    delayedCloseRef.current = null
+                }, Math.max(0, INSPECTOR_GRACE_MS - (Date.now() - inspectorSleepAtRef.current)))
+                return
+            }
+            if (delayedCloseRef.current) { clearTimeout(delayedCloseRef.current); delayedCloseRef.current = null }
             setOpen(false); setRoleCode(null); setRoleEndAt(null)
             lastBeginSigRef.current = null
             lastSleepSigRef.current = null
         }
 
-        const onNone = ({ token: t }) => {
-            if (!sameRoom(t)) return
-            setOpen(false); setRoleCode(null); setRoleEndAt(null)
-            lastBeginSigRef.current = null
-            lastSleepSigRef.current = null
-        }
+        const onNone = onCancel
 
         const onRoleAudio = ({ token: t, roleCode, type }) => {
             if (!sameRoom(t)) return
+
+            // ทำงานเฉพาะตอน sleep เท่านั้น
             if (type !== 'sleep') return
+
             const sig = `${String(roleCode || '').toUpperCase()}:${Number(roleEndAt) || 0}:sleep`
-            if (sig !== lastSleepSigRef.current) {
-                playRoleSfx(roleCode, 'sleep')
-                lastSleepSigRef.current = sig
-                // ⬇️ ปิดหน้า role ทันทีเมื่อเสียง 'sleep' ดัง
-                setOpen(false)
-                // ถ้าต้องการปิดให้หายไปเลย (ไม่คงตัวจับเวลา) เคลียร์ state ด้วย:
-                setRoleCode(null)
-                setRoleEndAt(null)
+            if (sig === lastSleepSigRef.current) return  // กันเล่นซ้ำ
+
+            lastSleepSigRef.current = sig
+            if (isHost) playRoleSfx(roleCode, 'sleep')
+
+            const rc = String(roleCode || '').toUpperCase()
+
+            // เคลียร์ timeout เดิมถ้ามี
+            if (delayedCloseRef.current) {
+                clearTimeout(delayedCloseRef.current)
+                delayedCloseRef.current = null
+            }
+
+            if (rc === 'INSPECTOR') {
+                // บันทึกเวลาเพื่อให้ onCancel/onNone รู้ว่าช่วงนี้เป็น grace window
+                inspectorSleepAtRef.current = Date.now()
+                delayedCloseRef.current = setTimeout(() => {
+                    setOpen(false); setRoleCode(null); setRoleEndAt(null)
+                    delayedCloseRef.current = null
+                }, INSPECTOR_GRACE_MS)
+            } else {
+                setOpen(false); setRoleCode(null); setRoleEndAt(null)
             }
         }
 
@@ -126,6 +157,7 @@ export default function NightDirector({ token, phase, getNowMs, myRole, isAlive 
     // ปิด overlay เมื่อออกจากกลางคืน
     useEffect(() => {
         if (phase !== 'night') {
+            if (delayedCloseRef.current) { clearTimeout(delayedCloseRef.current); delayedCloseRef.current = null }
             setOpen(false); setRoleCode(null); setRoleEndAt(null)
             lastBeginSigRef.current = null
             lastSleepSigRef.current = null

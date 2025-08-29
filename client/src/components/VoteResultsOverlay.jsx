@@ -1,12 +1,6 @@
 import React from 'react';
 
-export default function VoteResultsOverlay({
-    isOpen,
-    results = [],           // [{ targetId: number|null, votes: number, isWinner?: 0|1 }]
-    players = [],
-    winnerId = null,        // number|null
-    tied = false,           // boolean
-}) {
+export default function VoteResultsOverlay({ isOpen, results = [], players = [], winnerId = null, tied = false, skipReason = null }) {
     const [visible, setVisible] = React.useState(isOpen);
     const [leaving, setLeaving] = React.useState(false);
 
@@ -69,9 +63,13 @@ export default function VoteResultsOverlay({
                 </div>
 
                 <div className="vote-overlay__result">
-                    {tied || winnerId == null
-                        ? <span>ผลลัพธ์: เสมอ — ไม่มีใครถูกโหวตออก</span>
-                        : <span>ถูกโหวตออก: <b>{displayName(winnerId)}</b></span>}
+                    {winnerId == null ? (
+                        <span>
+                            {skipReason === 'TIE' ? 'ผลลัพธ์: เสมอ — ไม่มีใครถูกโหวตออก' : 'ผลลัพธ์: โหวต “ข้าม” มากสุด — ไม่มีใครถูกโหวตออก'}
+                        </span>
+                    ) : (
+                        <span>ถูกโหวตออก: <b>{displayName(winnerId)}</b></span>
+                    )}
                 </div>
 
                 <div className="vote-overlay__hint">กำลังเข้าสู่กลางคืน…</div>
