@@ -30,7 +30,7 @@ CREATE TABLE `action_results` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `action_id` (`action_id`),
   CONSTRAINT `fk_ar_action` FOREIGN KEY (`action_id`) REFERENCES `actions` (`id`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=101 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -66,7 +66,7 @@ CREATE TABLE `actions` (
   CONSTRAINT `fk_act_game` FOREIGN KEY (`game_id`) REFERENCES `games` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_act_phase` FOREIGN KEY (`phase_id`) REFERENCES `phases` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_act_target` FOREIGN KEY (`target_player_id`) REFERENCES `game_players` (`id`) ON DELETE SET NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=389 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -76,40 +76,6 @@ CREATE TABLE `actions` (
 LOCK TABLES `actions` WRITE;
 /*!40000 ALTER TABLE `actions` DISABLE KEYS */;
 /*!40000 ALTER TABLE `actions` ENABLE KEYS */;
-UNLOCK TABLES;
-
---
--- Table structure for table `deaths`
---
-
-DROP TABLE IF EXISTS `deaths`;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `deaths` (
-  `id` int NOT NULL AUTO_INCREMENT,
-  `game_id` int NOT NULL,
-  `player_id` int NOT NULL,
-  `phase_id` int NOT NULL,
-  `cause` enum('LYNCH','SHOT','OTHER') NOT NULL,
-  `role_revealed` tinyint(1) NOT NULL DEFAULT '1',
-  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (`id`),
-  KEY `fk_d_game` (`game_id`),
-  KEY `fk_d_player` (`player_id`),
-  KEY `fk_d_phase` (`phase_id`),
-  CONSTRAINT `fk_d_game` FOREIGN KEY (`game_id`) REFERENCES `games` (`id`) ON DELETE CASCADE,
-  CONSTRAINT `fk_d_phase` FOREIGN KEY (`phase_id`) REFERENCES `phases` (`id`) ON DELETE CASCADE,
-  CONSTRAINT `fk_d_player` FOREIGN KEY (`player_id`) REFERENCES `game_players` (`id`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-/*!40101 SET character_set_client = @saved_cs_client */;
-
---
--- Dumping data for table `deaths`
---
-
-LOCK TABLES `deaths` WRITE;
-/*!40000 ALTER TABLE `deaths` DISABLE KEYS */;
-/*!40000 ALTER TABLE `deaths` ENABLE KEYS */;
 UNLOCK TABLES;
 
 --
@@ -155,15 +121,17 @@ CREATE TABLE `game_players` (
   `is_ready` tinyint(1) NOT NULL DEFAULT '0',
   `is_host` tinyint(1) DEFAULT NULL,
   `bullets_remaining` int NOT NULL DEFAULT '0',
+  `inspector_is_good` tinyint(1) NOT NULL DEFAULT '1',
   `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_game_player_name` (`game_id`,`player_name`),
   UNIQUE KEY `uq_gp_host_per_game` (`game_id`,`is_host`),
   KEY `fk_gp_role` (`role_id`),
   KEY `idx_gp_game_ready` (`game_id`,`is_ready`),
+  KEY `idx_gp_inspector` (`game_id`,`inspector_is_good`),
   CONSTRAINT `fk_gp_game` FOREIGN KEY (`game_id`) REFERENCES `games` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_gp_role` FOREIGN KEY (`role_id`) REFERENCES `roles` (`id`)
-) ENGINE=InnoDB AUTO_INCREMENT=158 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=1467 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -172,7 +140,6 @@ CREATE TABLE `game_players` (
 
 LOCK TABLES `game_players` WRITE;
 /*!40000 ALTER TABLE `game_players` DISABLE KEYS */;
-INSERT INTO `game_players` VALUES (152,70,'P1',4,1,1,1,0,'2025-08-22 15:40:24'),(153,70,'P2',4,1,1,NULL,0,'2025-08-22 15:40:35'),(154,70,'P3',5,1,0,NULL,0,'2025-08-22 15:40:41'),(155,70,'P4',4,1,0,NULL,0,'2025-08-22 15:40:46'),(156,70,'P5',1,1,0,NULL,0,'2025-08-22 15:40:52'),(157,70,'P6',6,1,0,NULL,0,'2025-08-22 15:41:00');
 /*!40000 ALTER TABLE `game_players` ENABLE KEYS */;
 UNLOCK TABLES;
 
@@ -194,7 +161,7 @@ CREATE TABLE `game_role_allocations` (
   KEY `fk_gra_role` (`role_id`),
   CONSTRAINT `fk_gra_game` FOREIGN KEY (`game_id`) REFERENCES `games` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_gra_role` FOREIGN KEY (`role_id`) REFERENCES `roles` (`id`)
-) ENGINE=InnoDB AUTO_INCREMENT=37 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=916 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -203,7 +170,6 @@ CREATE TABLE `game_role_allocations` (
 
 LOCK TABLES `game_role_allocations` WRITE;
 /*!40000 ALTER TABLE `game_role_allocations` DISABLE KEYS */;
-INSERT INTO `game_role_allocations` VALUES (33,70,1,1,'2025-08-22 15:41:01'),(34,70,5,1,'2025-08-22 15:41:01'),(35,70,6,1,'2025-08-22 15:41:01'),(36,70,4,3,'2025-08-22 15:41:01');
 /*!40000 ALTER TABLE `game_role_allocations` ENABLE KEYS */;
 UNLOCK TABLES;
 
@@ -217,9 +183,9 @@ DROP TABLE IF EXISTS `games`;
 CREATE TABLE `games` (
   `id` int NOT NULL AUTO_INCREMENT,
   `name` varchar(128) NOT NULL,
-  `status` enum('lobby','pending','in_progress','ended') CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT 'lobby',
+  `status` enum('lobby','pending','game','ended') CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT 'lobby',
   `current_day` int NOT NULL DEFAULT '1',
-  `current_phase` enum('night','day') NOT NULL DEFAULT 'night',
+  `current_phase` enum('night','day') CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT 'day',
   `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `mode_id` int DEFAULT NULL,
   `infection_mode_id` int DEFAULT '1',
@@ -227,7 +193,7 @@ CREATE TABLE `games` (
   PRIMARY KEY (`id`),
   KEY `fk_games_mode` (`mode_id`),
   CONSTRAINT `fk_games_mode` FOREIGN KEY (`mode_id`) REFERENCES `game_modes` (`id`) ON DELETE SET NULL
-) ENGINE=InnoDB AUTO_INCREMENT=71 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=280 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -236,41 +202,7 @@ CREATE TABLE `games` (
 
 LOCK TABLES `games` WRITE;
 /*!40000 ALTER TABLE `games` DISABLE KEYS */;
-INSERT INTO `games` VALUES (70,'NR1ZI','pending',1,'night','2025-08-22 15:40:24',1,1,100);
 /*!40000 ALTER TABLE `games` ENABLE KEYS */;
-UNLOCK TABLES;
-
---
--- Table structure for table `inspector_reports`
---
-
-DROP TABLE IF EXISTS `inspector_reports`;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `inspector_reports` (
-  `id` int NOT NULL AUTO_INCREMENT,
-  `action_id` int NOT NULL,
-  `seen_by_player_id` int NOT NULL,
-  `target_player_id` int NOT NULL,
-  `result_label` enum('Zombie','Human') NOT NULL,
-  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `action_id` (`action_id`),
-  KEY `fk_ir_seenby` (`seen_by_player_id`),
-  KEY `fk_ir_target` (`target_player_id`),
-  CONSTRAINT `fk_ir_action` FOREIGN KEY (`action_id`) REFERENCES `actions` (`id`) ON DELETE CASCADE,
-  CONSTRAINT `fk_ir_seenby` FOREIGN KEY (`seen_by_player_id`) REFERENCES `game_players` (`id`),
-  CONSTRAINT `fk_ir_target` FOREIGN KEY (`target_player_id`) REFERENCES `game_players` (`id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-/*!40101 SET character_set_client = @saved_cs_client */;
-
---
--- Dumping data for table `inspector_reports`
---
-
-LOCK TABLES `inspector_reports` WRITE;
-/*!40000 ALTER TABLE `inspector_reports` DISABLE KEYS */;
-/*!40000 ALTER TABLE `inspector_reports` ENABLE KEYS */;
 UNLOCK TABLES;
 
 --
@@ -290,7 +222,7 @@ CREATE TABLE `phases` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_game_day_phase` (`game_id`,`day_number`,`phase`),
   CONSTRAINT `fk_ph_game` FOREIGN KEY (`game_id`) REFERENCES `games` (`id`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=869 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -367,6 +299,77 @@ INSERT INTO `teams` VALUES (1,'ZOMBIE','ซอมบี้'),(2,'HUMAN','มน�
 UNLOCK TABLES;
 
 --
+-- Table structure for table `vote_results`
+--
+
+DROP TABLE IF EXISTS `vote_results`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `vote_results` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `game_id` int NOT NULL,
+  `phase_id` int NOT NULL,
+  `target_player_id` int DEFAULT NULL,
+  `votes` int NOT NULL,
+  `is_winner` tinyint(1) NOT NULL DEFAULT '0',
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_vote_results` (`phase_id`,`target_player_id`),
+  KEY `idx_vr_phase` (`phase_id`),
+  KEY `fk_vr_game` (`game_id`),
+  KEY `fk_vr_target` (`target_player_id`),
+  CONSTRAINT `fk_vr_game` FOREIGN KEY (`game_id`) REFERENCES `games` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_vr_phase` FOREIGN KEY (`phase_id`) REFERENCES `phases` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_vr_target` FOREIGN KEY (`target_player_id`) REFERENCES `game_players` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB AUTO_INCREMENT=329 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Dumping data for table `vote_results`
+--
+
+LOCK TABLES `vote_results` WRITE;
+/*!40000 ALTER TABLE `vote_results` DISABLE KEYS */;
+/*!40000 ALTER TABLE `vote_results` ENABLE KEYS */;
+UNLOCK TABLES;
+
+--
+-- Table structure for table `votes`
+--
+
+DROP TABLE IF EXISTS `votes`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `votes` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `game_id` int NOT NULL,
+  `phase_id` int NOT NULL,
+  `actor_player_id` int NOT NULL,
+  `target_player_id` int DEFAULT NULL,
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_vote_once` (`phase_id`,`actor_player_id`),
+  KEY `idx_votes_phase` (`phase_id`),
+  KEY `fk_votes_game` (`game_id`),
+  KEY `fk_votes_actor` (`actor_player_id`),
+  KEY `fk_votes_target` (`target_player_id`),
+  CONSTRAINT `fk_votes_actor` FOREIGN KEY (`actor_player_id`) REFERENCES `game_players` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_votes_game` FOREIGN KEY (`game_id`) REFERENCES `games` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_votes_phase` FOREIGN KEY (`phase_id`) REFERENCES `phases` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_votes_target` FOREIGN KEY (`target_player_id`) REFERENCES `game_players` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB AUTO_INCREMENT=2834 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Dumping data for table `votes`
+--
+
+LOCK TABLES `votes` WRITE;
+/*!40000 ALTER TABLE `votes` DISABLE KEYS */;
+/*!40000 ALTER TABLE `votes` ENABLE KEYS */;
+UNLOCK TABLES;
+
+--
 -- Dumping routines for database 'zombie'
 --
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
@@ -379,4 +382,4 @@ UNLOCK TABLES;
 /*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;
 /*!40111 SET SQL_NOTES=@OLD_SQL_NOTES */;
 
--- Dump completed on 2025-08-22 22:51:34
+-- Dump completed on 2025-08-31  2:45:34
