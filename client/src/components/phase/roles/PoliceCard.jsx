@@ -1,5 +1,5 @@
 // PoliceCard.jsx
-import React, { useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import axios from 'axios'
 import Swal from 'sweetalert2'
 import RoleTimer from './RoleTimer'
@@ -21,12 +21,39 @@ export default function PoliceCard({
     const [locked, setLocked] = useState(false)   // ล็อกหลังบันทึกสำเร็จ (ทั้งคืน)
     const busyRef = useRef(false)                 // กันคลิกรัวในช่วงสั้น ๆ
     const confirmOpenRef = useRef(false)          // กันเปิด SweetAlert ซ้อน
+    const [lastNightTargetId, setLastNightTargetId] = useState(null)
+
+    // โหลด "เป้าที่เราขังเมื่อคืน" เพื่อตัดออกจากลิสต์คืนนี้
+    useEffect(() => {
+        let cancelled = false
+        const load = async () => {
+            if (!token || !meId) { setLastNightTargetId(null); return }
+            try {
+                const { data } = await axios.get(
+                    `${API_BASE}/api/games/${token}/actions/police/last-night`,
+                    { params: { actorId: meId }, timeout: 8000 }
+                )
+                if (!cancelled) setLastNightTargetId(data?.lastTargetId ?? null)
+            } catch {
+                if (!cancelled) setLastNightTargetId(null)
+            }
+        }
+        load()
+        return () => { cancelled = true }
+    }, [token, meId])
 
     const nameById = useMemo(() => {
         const m = new Map()
         players.forEach(p => m.set(Number(p.id), p.player_name || p.name || `Player#${p.id}`))
         return m
     }, [players])
+
+    // ตัดคนที่เราขังเมื่อคืนออกจากลิสต์คืนนี้
+    const playersFiltered = useMemo(() => {
+        if (!lastNightTargetId) return players
+        const lastId = Number(lastNightTargetId)
+        return players.filter(p => Number(p.id) !== lastId)
+    }, [players, lastNightTargetId])
 
     const confirmAndSubmit = async (targetId) => {
         if (!targetId || busyRef.current || !token || !meId) return
@@ -121,7 +148,7 @@ export default function PoliceCard({
             <RoleTimer remain={remain} endAtNum={endAtNum} timerKey={timerKey} />
 
             <PlayerNameList
-                players={players}
+                players={playersFiltered}
                 meId={meId}
                 hideSelf={true}
                 hideDead={true}

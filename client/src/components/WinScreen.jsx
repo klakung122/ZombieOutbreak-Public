@@ -58,7 +58,7 @@ export default function WinScreen({
                 </div>
 
                 <div className="winpage__actions">
-                    {onExit && <button className="win-btn" onClick={onExit}>กลับหน้าแรก</button>}
+                    {onExit && <button className="btn-start" onClick={onExit}>กลับหน้าแรก</button>}
                 </div>
             </div>
         </div>

@@ -10,6 +10,21 @@ import { getPlayerSession } from '../utils/storage'
 const API_BASE = import.meta.env.VITE_API_BASE
 const isValidToken = (t) => /^[A-Z0-9]{5}$/.test(t)
 
+function prettyReason(code, payload = {}) {
+    switch (String(code || '')) {
+        case 'MADMAN_EXECUTED':
+            return 'Madman ถูกโหวตออก';
+        case 'ZOMBIE_OUTNUMBER':
+            // ถ้า server ใส่มาด้วยจะโชว์  Z vs H
+            return `ซอมบี้มีจำนวนมากกว่าหรือเท่ามนุษย์${payload.zombies != null && payload.humans != null ? ` (${payload.zombies} vs ${payload.humans})` : ''}`;
+        case 'NO_ZOMBIE_LEFT':
+            return 'ซอมบี้ถูกกำจัดจนหมด';
+        default:
+            // ถ้าไม่รู้จักโค้ด ให้โชว์ข้อความดิบ หรือปล่อยว่าง
+            return code || '';
+    }
+}
+
 function Play() {
     const { token: raw } = useParams()
     const token = useMemo(() => (raw || '').toUpperCase(), [raw])
@@ -56,9 +71,9 @@ function Play() {
             setPhase('ended')
             setWinInfo({
                 winner: msg?.winner || 'HUMAN',
-                reason: msg?.reason || '',
+                reason: prettyReason(msg?.reason, msg),
                 dayNumber: msg?.dayNumber ?? null,
-            })
+            });
             try {
                 const { data } = await axios.get(`${API_BASE}/api/games/${token}/players`)
                 setWinPlayers(Array.isArray(data?.players) ? data.players : [])

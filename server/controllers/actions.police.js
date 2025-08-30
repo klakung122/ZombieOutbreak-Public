@@ -1,15 +1,6 @@
 // actions.police.js
 import pool from '../db.js'
 
-/**
- * POST /api/games/:token/actions/police
- * body: { actorId: number, targetId: number }
- * rule:
- *  - ต้องเป็นกลางคืนของเกมนั้น
- *  - actor ต้องอยู่ในเกมนั้น, ยังมีชีวิต, และมี role = POLICE
- *  - target ต้องอยู่ในเกมนั้น (จะบังคับต้องยังมีชีวิตด้วยหรือไม่ ขึ้นกับเกมเพลย์ — ที่นี่ "ต้องยังมีชีวิต")
- *  - แก้ไขเป้าหมายได้ (UPSERT) จนกว่าจะจบคืน
- */
 export async function policeJail(req, res) {
     const conn = await pool.getConnection()
     try {
@@ -107,10 +98,6 @@ export async function policeJail(req, res) {
     }
 }
 
-/**
- * GET /api/games/:token/actions/police?actorId=123
- * ดึงเป้าหมายที่ตำรวจเลือกไว้ "ของคืนนี้"
- */
 export async function getMyPoliceJail(req, res) {
     const conn = await pool.getConnection()
     try {
@@ -146,6 +133,53 @@ export async function getMyPoliceJail(req, res) {
         return res.json({ ok: true, targetId: row?.target_player_id ?? null })
     } catch (e) {
         console.error('getMyPoliceJail error:', e)
+        return res.status(500).json({ ok: false, error: 'Internal Server Error' })
+    } finally {
+        conn.release()
+    }
+}
+
+export async function getMyPoliceJailLastNight(req, res) {
+    const conn = await pool.getConnection()
+    try {
+        const token = String(req.params.token || '').toUpperCase()
+        const actorId = Number(req.query?.actorId)
+        if (!Number.isInteger(actorId)) {
+            return res.status(422).json({ ok: false, error: 'missing/invalid actorId' })
+        }
+
+        const [[g]] = await conn.query(
+            'SELECT id, current_day FROM games WHERE name=? LIMIT 1',
+            [token]
+        )
+        if (!g) return res.status(404).json({ ok: false, error: 'ไม่พบห้องนี้' })
+
+        const dayNum = Number(g.current_day || 1)
+        // คืนก่อนหน้าต้องมีจริง (day > 1)
+        if (dayNum <= 1) return res.json({ ok: true, lastTargetId: null })
+
+        // หา phase ของคืนก่อนหน้า
+        const [[phPrev]] = await conn.query(
+            `SELECT id
+         FROM phases
+        WHERE game_id=? AND day_number=? AND phase='night'
+        ORDER BY id DESC LIMIT 1`,
+            [g.id, dayNum - 1]
+        )
+        if (!phPrev) return res.json({ ok: true, lastTargetId: null })
+
+        // เอา JAIL ของ actor ในคืนนั้น (ล่าสุด)
+        const [[row]] = await conn.query(
+            `SELECT target_player_id
+         FROM actions
+        WHERE game_id=? AND phase_id=? AND actor_player_id=? AND action_type='JAIL'
+        ORDER BY id DESC LIMIT 1`,
+            [g.id, phPrev.id, actorId]
+        )
+
+        return res.json({ ok: true, lastTargetId: row?.target_player_id ?? null })
+    } catch (e) {
+        console.error('getMyPoliceJailLastNight error:', e)
         return res.status(500).json({ ok: false, error: 'Internal Server Error' })
     } finally {
         conn.release()

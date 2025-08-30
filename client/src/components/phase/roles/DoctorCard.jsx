@@ -1,5 +1,5 @@
 // DoctorCard.jsx
-import React, { useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import axios from 'axios'
 import Swal from 'sweetalert2'
 import RoleTimer from './RoleTimer'
@@ -21,6 +21,26 @@ export default function DoctorCard({
     const [locked, setLocked] = useState(false)   // ❗ ล็อกหลังบันทึกสำเร็จ
     const busyRef = useRef(false)
     const confirmOpenRef = useRef(false)
+    const [excludedProtectedIds, setExcludedProtectedIds] = useState([])
+
+    // โหลดรายชื่อที่ถูกป้องกัน "เมื่อคืน" แล้วซ่อนไว้คืนนี้
+    useEffect(() => {
+        let cancelled = false
+        async function load() {
+            try {
+                if (!token) return
+                const { data } = await axios.get(
+                    `${API_BASE}/api/games/${token}/last-night-protects`,
+                    { timeout: 8000 }
+                )
+                if (!cancelled && data?.ok && Array.isArray(data.ids)) {
+                    setExcludedProtectedIds(data.ids.map(Number))
+                }
+            } catch { }
+        }
+        load()
+        return () => { cancelled = true }
+    }, [token])
 
     const nameById = useMemo(() => {
         const m = new Map()
@@ -121,6 +141,7 @@ export default function DoctorCard({
                 onChange={handlePick}
                 disabled={uiBusy || locked}     // ✅ ปิดรายการทั้งหมดชั่วคราว/หลังล็อก
                 disabledIds={locked && selectedId ? players.map(p => p.id).filter(id => id !== selectedId) : []}
+                excludeIds={excludedProtectedIds}
             />
         </div>
     )

@@ -1,16 +1,6 @@
 // actions.doctor.js
 import pool from '../db.js'
 
-/**
- * POST /api/games/:token/actions/doctor
- * body: { actorId: number, targetId: number }
- * กติกา:
- *  - ทำได้เฉพาะตอนกลางคืน
- *  - actor ต้อง role = DOCTOR และยังมีชีวิต
- *  - target ต้องอยู่เกมเดียวกันและยังมีชีวิต
- *  - อนุญาตป้องกันตัวเองได้ (ถ้าจะไม่ให้ ให้บล็อค actorId===targetId)
- *  - อัปเดตเป้าหมายได้ตลอดทั้งคืน (UPSERT ด้วย UNIQUE (phase_id, actor_player_id, action_type))
- */
 export async function doctorProtect(req, res) {
     const conn = await pool.getConnection()
     try {
@@ -102,10 +92,6 @@ export async function doctorProtect(req, res) {
     }
 }
 
-/**
- * GET /api/games/:token/actions/doctor?actorId=123
- * ดึง target ที่หมอเลือกไว้ของ "คืนนี้"
- */
 export async function getMyDoctorProtect(req, res) {
     const conn = await pool.getConnection()
     try {
@@ -136,6 +122,56 @@ export async function getMyDoctorProtect(req, res) {
         return res.json({ ok: true, targetId: row?.target_player_id ?? null })
     } catch (e) {
         console.error('getMyDoctorProtect error:', e)
+        return res.status(500).json({ ok: false, error: 'Internal Server Error' })
+    } finally {
+        conn.release()
+    }
+}
+
+export async function getLastNightProtects(req, res) {
+    const conn = await pool.getConnection()
+    try {
+        const token = String(req.params.token || '').toUpperCase()
+
+        const [[g]] = await conn.query(
+            'SELECT id, current_day FROM games WHERE name=? LIMIT 1',
+            [token]
+        )
+        if (!g) return res.status(404).json({ ok: false, error: 'ไม่พบห้องนี้' })
+
+        const gameId = g.id
+        const dayNum = Number(g.current_day || 1)
+
+        // คืนก่อนหน้าไม่มี ถ้าวันนี้คือวันแรก
+        if (dayNum <= 1) {
+            return res.json({ ok: true, ids: [], dayNumber: dayNum })
+        }
+
+        // หา phase ของ "คืนก่อนหน้า"
+        const [[ph]] = await conn.query(
+            `SELECT id
+         FROM phases
+        WHERE game_id=? AND day_number=? AND phase='night'
+        ORDER BY id DESC
+        LIMIT 1`,
+            [gameId, dayNum - 1]
+        )
+
+        if (!ph) return res.json({ ok: true, ids: [], dayNumber: dayNum })
+
+        // ดึง target ที่ถูก PROTECT ในคืนนั้น
+        const [rows] = await conn.query(
+            `SELECT DISTINCT target_player_id AS id
+         FROM actions
+        WHERE game_id=? AND phase_id=? AND action_type='PROTECT'
+          AND target_player_id IS NOT NULL`,
+            [gameId, ph.id]
+        )
+
+        const ids = rows.map(r => Number(r.id)).filter(n => Number.isFinite(n))
+        return res.json({ ok: true, ids, dayNumber: dayNum })
+    } catch (e) {
+        console.error('getLastNightProtects error:', e)
         return res.status(500).json({ ok: false, error: 'Internal Server Error' })
     } finally {
         conn.release()

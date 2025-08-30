@@ -980,7 +980,7 @@ ON DUPLICATE KEY UPDATE result='SUCCESS', notes='shot by hunter'
             await conn.beginTransaction();
 
             const [[g]] = await conn.query(
-                `SELECT id, status FROM games WHERE name=? LIMIT 1`, [T]
+                `SELECT id, status, current_day FROM games WHERE name=? LIMIT 1`, [T]
             );
             if (!g) { await conn.rollback(); return false; }
             if (g.status === 'ended') { await conn.rollback(); return false; }
@@ -992,7 +992,11 @@ ON DUPLICATE KEY UPDATE result='SUCCESS', notes='shot by hunter'
                 await conn.query(`UPDATE games SET status='ended' WHERE id=?`, [gameId]);
                 await conn.commit();
                 io.to(T).emit('game:ended', {
-                    token: T, winner: 'MADMAN', reason: 'MADMAN_EXECUTED', ts: Date.now(),
+                    token: T,
+                    winner: 'MADMAN',
+                    reason: 'MADMAN_EXECUTED',
+                    dayNumber: g.current_day,           // ⬅️ ใส่เลขวัน
+                    ts: Date.now(),
                 });
                 return true;
             }
@@ -1005,7 +1009,12 @@ ON DUPLICATE KEY UPDATE result='SUCCESS', notes='shot by hunter'
                 await conn.query(`UPDATE games SET status='ended' WHERE id=?`, [gameId]);
                 await conn.commit();
                 io.to(T).emit('game:ended', {
-                    token: T, winner: 'ZOMBIE', reason: 'ZOMBIE_OUTNUMBER', zombies: Z, humans: H, ts: Date.now(),
+                    token: T,
+                    winner: 'ZOMBIE',
+                    reason: 'ZOMBIE_OUTNUMBER',
+                    dayNumber: g.current_day,           // ⬅️
+                    zombies: Z, humans: H,
+                    ts: Date.now(),
                 });
                 return true;
             }
@@ -1015,7 +1024,12 @@ ON DUPLICATE KEY UPDATE result='SUCCESS', notes='shot by hunter'
                 await conn.query(`UPDATE games SET status='ended' WHERE id=?`, [gameId]);
                 await conn.commit();
                 io.to(T).emit('game:ended', {
-                    token: T, winner: 'HUMAN', reason: 'NO_ZOMBIE_LEFT', zombies: Z, humans: H, ts: Date.now(),
+                    token: T,
+                    winner: 'HUMAN',
+                    reason: 'NO_ZOMBIE_LEFT',
+                    dayNumber: g.current_day,           // ⬅️
+                    zombies: Z, humans: H,
+                    ts: Date.now(),
                 });
                 return true;
             }
