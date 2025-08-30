@@ -12,6 +12,7 @@ export default function PlayerNameList({
     disabled = false,          // ✅ ปิดทั้งลิสต์
     disabledIds = [],          // ✅ ปิดรายคน
     className,
+    hiddenRoleCodes = [],   // ⬅️ ใหม่: ซ่อนผู้เล่นตาม role_code (เช่น INFECTED_CARRIER)
 
     // ⬇️ ใหม่: ปุ่มข้าม (เปิด/ปิดได้)
     allowSkip = false,
@@ -24,11 +25,13 @@ export default function PlayerNameList({
         return players.filter(p => {
             const alive = (typeof p.is_alive === 'boolean') ? p.is_alive : Number(p.is_alive) === 1
             const isMe = Number(meId) === Number(p.id)
+            const roleCode = String(p.role_code || p.code || '').toUpperCase()
             if (hideSelf && isMe) return false
             if (hideDead && !alive) return false
+            if (hiddenRoleCodes.length && roleCode && hiddenRoleCodes.includes(roleCode)) return false
             return true
         })
-    }, [players, meId, hideSelf, hideDead])
+    }, [players, meId, hideSelf, hideDead, hiddenRoleCodes])
 
     const handleSelect = (id) => {
         if (!selectable || disabled) return

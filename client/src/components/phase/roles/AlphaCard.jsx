@@ -124,6 +124,7 @@ export default function AlphaCard({
                         ? players.map(p => p.id).filter(id => id !== selectedId)
                         : []
                 }
+                hiddenRoleCodes={['INFECTED', 'INFECTED_CARRIER']}  // ⬅️ ซ่อนพวกติดเชื้อ/พาหะออกจากลิสต์
             />
         </div>
     )
