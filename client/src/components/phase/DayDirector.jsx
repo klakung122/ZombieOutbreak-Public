@@ -101,7 +101,8 @@ export default function DayDirector({
     // ---- derive remain (secs) ----
     const remainSecs = useMemo(() => {
         if (!endAt) return 0
-        return Math.max(0, Math.ceil((endAt - safeNowMs()) / 1000))
+        // เสถียรกว่า: ปัดเป็นวินาทีด้วย Math.round เพื่อลด off-by-one
+        return Math.max(0, Math.round((endAt - safeNowMs()) / 1000))
     }, [endAt, secTick, safeNowMs])
 
     const isTimeUp = endAt ? (remainSecs <= 0) : false
@@ -152,9 +153,28 @@ export default function DayDirector({
                 setLocked(false)
             }
         }
+
+        // ✅ ใหม่: ฟัง endAt ที่ server คำนวณส่งมาโดยตรง
+        const onDayTimer = ({ token: t, endAt: serverEndAt, serverNow }) => {
+            if (!sameRoom(t)) return
+            // เชื่อ server: ตั้ง endAt เป็นค่าเดียวกัน
+            if (Number(serverEndAt)) setEndAt(Number(serverEndAt))
+        }
         socket.on('phase:started', onPhaseStarted)
-        return () => socket.off('phase:started', onPhaseStarted)
+        socket.on('day:timer', onDayTimer)
+        return () => {
+            socket.off('phase:started', onPhaseStarted)
+            socket.off('day:timer', onDayTimer)
+        }
     }, [sameRoom, safeNowMs, meId])
+
+    // ✅ ใหม่: ถ้า client ตรวจจับว่า "หมดเวลาแล้ว" ให้ยิงสัญญาณไป server ด้วย (กันกรณี onComplete ไม่ทำงาน)
+    useEffect(() => {
+        if (!endAt) return
+        if (remainSecs <= 0) {
+            socket.emit('day:timeup', { token })
+        }
+    }, [remainSecs, endAt, token])
 
     // ฟังเซิร์ฟเวอร์ broadcast ว่าเราโหวตอะไร (กันกรณีรีเฟรช/สลับแท็บ)
     useEffect(() => {
@@ -279,11 +299,11 @@ export default function DayDirector({
             <div className="day-header">
                 <div className="day-title">Day {currentDay} — โหวต</div>
 
-                {endAt && displayRemain > 0 ? (
+                {endAt && (
                     <CountdownCircleTimer
                         key={`${endAt}-${visBump}`}
                         isPlaying
-                        duration={180}
+                        duration={DAY_MS / 1000}   // ใช้ค่าจริงจากคอนสแตนต์
                         initialRemainingTime={displayRemain}
                         size={170}
                         strokeWidth={12}
@@ -301,8 +321,6 @@ export default function DayDirector({
                             return <span className="countdown minute">{m}:{s}</span>;
                         }}
                     </CountdownCircleTimer>
-                ) : (
-                    <span className="day-timer">{mm}:{ss}</span> // fallback
                 )}
             </div>
 

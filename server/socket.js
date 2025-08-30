@@ -195,78 +195,92 @@ export function initSocket(server, options = {}) {
 
             const [[g]] = await conn.query(`
       SELECT id, current_day, infection_mode_id, infection_percent
-      FROM games WHERE name=? LIMIT 1`, [T])
+      FROM games WHERE name=? LIMIT 1
+    `, [T])
             if (!g) { await conn.rollback(); return summary }
 
             const gameId = g.id
             const dayNum = Number(g.current_day || 1)
-            const [[ph]] = await conn.query(`
-      SELECT id FROM phases
-      WHERE game_id=? AND day_number=? AND phase='night'
-      ORDER BY id DESC LIMIT 1
-    `, [gameId, dayNum])
-            const phaseId = ph?.id
+
+            // phase "คืนนี้"
+            const phaseId = await getThisNightPhaseId(conn, gameId, dayNum)
             if (!phaseId) { await conn.rollback(); return summary }
 
+            // --- debug เล็กน้อย: คอนเฟิร์มว่ามี action คืนนี้จริง
+            const [[shootCnt]] = await conn.query(
+                `SELECT COUNT(*) AS c FROM actions WHERE game_id=? AND phase_id=? AND action_type='SHOOT'`,
+                [gameId, phaseId]
+            )
+            const [[biteCnt]] = await conn.query(
+                `SELECT COUNT(*) AS c FROM actions WHERE game_id=? AND phase_id=? AND action_type='BITE'`,
+                [gameId, phaseId]
+            )
+
             // 1) หักกระสุน Hunter ที่ยิงคืนนี้
+            const [bulRes] = await conn.query(`
+      UPDATE game_players gp
+      JOIN (
+        SELECT DISTINCT a.actor_player_id AS id
+        FROM actions a
+        WHERE a.game_id=? AND a.phase_id=? AND a.action_type='SHOOT'
+      ) shooter ON shooter.id = gp.id
+      SET gp.bullets_remaining = GREATEST(COALESCE(gp.bullets_remaining,0) - 1, 0)
+    `, [gameId, phaseId])
+
+            // 2) ยิง -> ฆ่าเป้าหมายคืนนี้
+            const [killRes] = await conn.query(`
+      UPDATE game_players gp
+      JOIN (
+        SELECT DISTINCT a.target_player_id AS id
+        FROM actions a
+        WHERE a.game_id=? AND a.phase_id=? AND a.action_type='SHOOT'
+          AND a.target_player_id IS NOT NULL
+      ) tgt ON tgt.id = gp.id
+      SET gp.is_alive = 0
+      WHERE gp.game_id=? AND gp.is_alive=1
+    `, [gameId, phaseId, gameId])
+            const deadAny = killRes.affectedRows > 0
+
+            // เป้าที่โดนยิงคืนนี้ (กันโดนกัดซ้ำ)
+            const [killedRows] = await conn.query(`
+      SELECT DISTINCT a.target_player_id AS id
+      FROM actions a
+      WHERE a.game_id=? AND a.phase_id=? AND a.action_type='SHOOT'
+        AND a.target_player_id IS NOT NULL
+    `, [gameId, phaseId])
+            const killed = new Set(killedRows.map(r => Number(r.id)))
+
+            // เขียนผลของ SHOOT
             await conn.query(`
-   UPDATE game_players gp
-   JOIN (
-     SELECT DISTINCT a.actor_player_id AS id
-     FROM actions a
-     JOIN phases p ON p.id = a.phase_id
-     WHERE a.game_id=? AND p.game_id=? AND p.day_number=? AND p.phase='night'
-       AND a.action_type='SHOOT'
-   ) shooter ON shooter.id = gp.id
-   SET gp.bullets_remaining = GREATEST(gp.bullets_remaining - 1, 0)
- `, [gameId, gameId, dayNum]);
+      INSERT INTO action_results (action_id, result, notes)
+SELECT a.id, 'SUCCESS', 'shot by hunter'
+FROM actions a
+WHERE a.game_id=? AND a.phase_id=? AND a.action_type='SHOOT'
+  AND a.target_player_id IS NOT NULL
+ON DUPLICATE KEY UPDATE result='SUCCESS', notes='shot by hunter'
+    `, [gameId, phaseId])
 
-            // 2) Resolve ยิง → ฆ่าเป้าหมาย
-            let deadAny = false
-            const killed = new Set() // กันยิงซ้ำ/ไว้เช็คใน BITE
-            const [shots] = await conn.query(`
-   SELECT a.id AS action_id, a.target_player_id
-   FROM actions a
-   JOIN phases p ON p.id = a.phase_id
-   WHERE a.game_id=? AND p.game_id=? AND p.day_number=? AND p.phase='night'
-     AND a.action_type='SHOOT'
- `, [gameId, gameId, dayNum]);
+            // SHOOT ที่ไม่มี target -> FAIL (ถ้ายังไม่มีผล)
+            await conn.query(`
+      INSERT INTO action_results (action_id, result, notes)
+      SELECT a.id, 'FAIL', 'no target'
+      FROM actions a
+      LEFT JOIN action_results ar ON ar.action_id=a.id
+      WHERE a.game_id=? AND a.phase_id=? AND a.action_type='SHOOT'
+        AND a.target_player_id IS NULL
+        AND ar.action_id IS NULL
+    `, [gameId, phaseId])
 
-            for (const s of shots) {
-                const targetId = s.target_player_id
-                if (!targetId) continue
-
-                const [res] = await conn.query(`
-        UPDATE game_players
-        SET is_alive=0
-        WHERE id=? AND game_id=? AND is_alive=1
-      `, [targetId, gameId])
-
-                if (res.affectedRows > 0) {
-                    deadAny = true
-                    killed.add(targetId)
-                }
-
-                await conn.query(`
-        INSERT INTO action_results (action_id, result, notes)
-        VALUES (?, 'KILLED', 'shot by hunter')
-        ON DUPLICATE KEY UPDATE result='KILLED', notes='shot by hunter'
-      `, [s.action_id])
-            }
-
-            // 3) สรุป BITE (ข้ามถ้าเป้าตายจากกระสุน)
+            // 3) สรุป BITE
             const [bites] = await conn.query(`
-   SELECT a.id AS action_id, a.target_player_id
-   FROM actions a
-   JOIN phases p ON p.id = a.phase_id
-   WHERE a.game_id=? AND p.game_id=? AND p.day_number=? AND p.phase='night'
-     AND a.action_type='BITE'
- `, [gameId, gameId, dayNum]);
+      SELECT a.id AS action_id, a.target_player_id
+      FROM actions a
+      WHERE a.game_id=? AND a.phase_id=? AND a.action_type='BITE'
+    `, [gameId, phaseId])
 
             const infectedRoleId = await getRoleIdByCode(conn, 'INFECTED')
-            let infectedAny = false
 
-            // โอกาสติดเชื้อ
+            // เปอร์เซ็นต์ติดเชื้อ
             let effectivePercent
             if (Number(g.infection_mode_id) === 1) {
                 const z = await getZombieAliveCount(conn, gameId)
@@ -275,10 +289,13 @@ export function initSocket(server, options = {}) {
                 effectivePercent = Number(g.infection_percent || 0)
             }
 
+            let infectedAny = false
+
             for (const b of bites) {
                 const actionId = b.action_id
                 const targetId = b.target_player_id
 
+                // ข้ามถ้าไม่มีเป้าหมาย หรือถูกยิงตายไปแล้ว
                 if (!targetId || killed.has(targetId)) {
                     await conn.query(`
           INSERT INTO action_results (action_id, result, notes)
@@ -288,6 +305,7 @@ export function initSocket(server, options = {}) {
                     continue
                 }
 
+                // ภูมิคุ้มกันคืนนี้
                 const immune =
                     await isProtectedThisNight(conn, gameId, phaseId, targetId) ||
                     await isTargetDoctor(conn, targetId)
@@ -301,18 +319,21 @@ export function initSocket(server, options = {}) {
                     continue
                 }
 
+                // ทอยเปอร์เซ็นต์
                 const roll = Math.floor(Math.random() * 100) + 1
                 if (roll <= effectivePercent && infectedRoleId) {
                     await conn.query(`
-          UPDATE game_players gp
-          SET gp.role_id = ?
-          WHERE gp.id=? AND gp.is_alive=1
-        `, [infectedRoleId, targetId])
+  UPDATE game_players
+  SET role_id = ?, inspector_is_good = 0
+  WHERE id=? AND game_id=? AND is_alive=1
+`, [infectedRoleId, targetId, gameId])
+
                     await conn.query(`
           INSERT INTO action_results (action_id, result, notes)
           VALUES (?, 'SUCCESS', CONCAT('roll=',?))
           ON DUPLICATE KEY UPDATE result='SUCCESS', notes=CONCAT('roll=',?)
         `, [actionId, roll, roll])
+
                     infectedAny = true
                 } else if (roll <= effectivePercent && !infectedRoleId) {
                     await conn.query(`
@@ -321,6 +342,7 @@ export function initSocket(server, options = {}) {
           ON DUPLICATE KEY UPDATE result='FAIL', notes='missing INFECTED role'
         `, [actionId])
                 } else {
+                    // ✨ ตรงนี้แหละครับที่พิมพ์ผิดในเวอร์ชันก่อน — ต้องเป็น DUPLICATE
                     await conn.query(`
           INSERT INTO action_results (action_id, result, notes)
           VALUES (?, 'FAIL', CONCAT('roll=',?))
@@ -329,7 +351,7 @@ export function initSocket(server, options = {}) {
                 }
             }
 
-            // 4) ถ้าเป็นโหมด dynamic → อัปเดตเปอร์เซ็นต์สำหรับรอบถัดไป
+            // 4) dynamic infection: อัปเดตเปอร์เซ็นต์สำหรับรอบถัดไป
             if (Number(g.infection_mode_id) === 1) {
                 const z2 = await getZombieAliveCount(conn, gameId)
                 const nextPercent = chanceFromZombieCount(z2)
@@ -340,7 +362,7 @@ export function initSocket(server, options = {}) {
             summary = { infected: infectedAny, dead: deadAny }
         } catch (e) {
             try { await conn.rollback() } catch { }
-            console.error('resolveNight error:', e)
+            console.error('resolveNight error:', e) // ดู log ตรงนี้ถ้ายังไม่เปลี่ยนค่า
         } finally {
             conn.release()
         }
