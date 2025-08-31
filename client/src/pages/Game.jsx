@@ -10,6 +10,8 @@ import DayDirector from '../components/phase/DayDirector'
 import VoteResultsOverlay from '../components/VoteResultsOverlay'
 import DeadOverlay from '../components/phase/DeadOverlay'
 import { playSfx, playMorningSequence, playRoleSfx, setSfxEnabled } from '../utils/sfx'
+import { createPortal } from "react-dom";
+import Swal from 'sweetalert2'
 
 const API_BASE = import.meta.env.VITE_API_BASE
 
@@ -374,7 +376,7 @@ function Game({ token }) {
 
             // 3) ปิดเองสอดคล้อง backend (server ดีเลย์ ~3000ms ก่อนเริ่ม night)
             clearTimeout(voteOverlayTimerRef.current);
-            voteOverlayTimerRef.current = setTimeout(() => setVoteOverlayOpen(false), 3400);
+            voteOverlayTimerRef.current = setTimeout(() => setVoteOverlayOpen(false), 10400);
         };
 
         const onPhaseStarted = (msg) => {
@@ -414,6 +416,8 @@ function Game({ token }) {
             if (ts && ts <= lastDayWakeTsRef.current) return   // กันซ้ำ frame เดิม
             lastDayWakeTsRef.current = ts
 
+            const modeId = Number(msg?.modeId || 0)
+
             if (morningPlayingRef.current) return               // กันซ้อนคิว
             morningPlayingRef.current = true
             try {
@@ -425,18 +429,22 @@ function Game({ token }) {
                     scheduleAt(plan.deadAt, () => {
                         playSfx(s.dead ? 'dead' : 'no_dead', { group: 'morning', stopGroup: true });
                     });
-                    scheduleAt(plan.infectedAt, () => {
-                        playSfx(s.infected ? 'infected' : 'no_infected', { group: 'morning' });
-                    });
+                    if (modeId !== 2) {
+                        scheduleAt(plan.infectedAt, () => {
+                            playSfx(s.infected ? 'infected' : 'no_infected', { group: 'morning' });
+                        });
+                    }
                 } else {
                     // fallback เดิม
                     dayShownRef.current = false;
                     showDayOverlay();
                     setTimeout(() => {
                         playSfx(s.dead ? 'dead' : 'no_dead', { group: 'morning', stopGroup: true });
-                        setTimeout(() => {
-                            playSfx(s.infected ? 'infected' : 'no_infected', { group: 'morning' });
-                        }, 900);
+                        if (modeId !== 2) {
+                            setTimeout(() => {
+                                playSfx(s.infected ? 'infected' : 'no_infected', { group: 'morning' });
+                            }, 900);
+                        }
                     }, 500);
                 }
             } finally {
@@ -485,10 +493,16 @@ function Game({ token }) {
             await axios.patch(`${API_BASE}/api/games/${token}/players/${playerId}/ready`, {
                 ready: !isReady
             })
+
+            // ✅ อัปเดต state local
             setInfo(prev => prev ? { ...prev, is_ready: Number(!isReady) } : prev)
             checkAllReady()
         } catch (e) {
-            alert(e?.response?.data?.error || 'เปลี่ยนสถานะไม่สำเร็จ')
+            Swal.fire({
+                icon: 'error',
+                title: 'ผิดพลาด',
+                text: e?.response?.data?.error || 'เปลี่ยนสถานะไม่สำเร็จ',
+            })
         } finally {
             setLoading(false)
         }
@@ -505,38 +519,40 @@ function Game({ token }) {
             </div>
 
             {gameStatus !== 'game' && (
-                <div className="btn-con">
-                    <button
-                        type="button"
-                        className={`btn-start ${isReady ? 'is-ready' : ''}`}
-                        onClick={toggleReady}
-                        disabled={loading || !playerId}
-                    >
-                        {isReady ? 'ยังไม่พร้อม' : 'พร้อม'}
-                    </button>
-                </div>
+                <>
+                    <div className="btn-con">
+                        <button
+                            type="button"
+                            className={`btn-start ${isReady ? 'is-ready' : ''}`}
+                            onClick={toggleReady}
+                            disabled={loading || !playerId}
+                        >
+                            {isReady ? 'ยังไม่พร้อม' : 'พร้อม'}
+                        </button>
+                    </div>
+
+                    <span className='game-info'>กดที่ชื่อของตัวเองเพื่อเช็คบทบาทก่อนกดพร้อมเสมอ</span>
+                </>
             )}
 
-            {nightOverlay && (
-                <div className="night-overlay">
-                    <div className="night-overlay__card">ทุกคนหลับตา</div>
-                </div>
+            {(nightOverlay || dayOverlay) && createPortal(
+                <div className={`phase-overlay ${nightOverlay ? 'is-night' : 'is-day'}`}>
+                    <div className="phase-overlay__card">
+                        {nightOverlay ? 'ทุกคนหลับตา' : 'ทุกคนลืมตา'}
+                    </div>
+                </div>,
+                document.body
             )}
 
-            {dayOverlay && (
-                <div className="night-overlay">
-                    <div className="night-overlay__card">ทุกคนลืมตา</div>
-                </div>
-            )}
-
-            {voteOverlayOpen && (
+            {voteOverlayOpen && createPortal(
                 <VoteResultsOverlay
                     isOpen={voteOverlayOpen}
                     results={voteOverlayData.results}
                     winnerId={voteOverlayData.winnerId}
                     tied={voteOverlayData.tied}
                     players={players}
-                />
+                />,
+                document.body
             )}
 
             {countdownEndAt && displaySecs > 0 && (

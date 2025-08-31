@@ -3,8 +3,8 @@ import './Header.css'
 
 function Header() {
     return (
-        <div className='header'>
-            <img src="/zombie-black.png" />
+        <div className="header">
+            <img className="logo" alt="Zombie Outbreak" />
             <span>Zombie Outbreak</span>
         </div>
     )

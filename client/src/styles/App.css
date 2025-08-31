@@ -1,7 +1,7 @@
+/* Overlay */
 .popup-overlay {
     position: fixed;
-    top: 0;
-    left: 0;
+    inset: 0;
     width: 100vw;
     height: 100vh;
     background-color: rgba(0, 0, 0, 0);
@@ -13,36 +13,38 @@
 }
 
 .popup-overlay--after-open {
-    background-color: rgba(0, 0, 0, 0.4);
+    background-color: rgba(0, 0, 0, 0.55);
 }
 
 .popup-overlay--before-close {
     background-color: rgba(0, 0, 0, 0);
 }
 
-/* Content base */
+/* Content */
 .popup-content {
-    background: white;
-    border-radius: 12px;
-    padding: 24px;
-    width: fit-content;
-    min-width: 200px;
-    max-width: 90%;
-    max-height: 90%;
+    background: rgba(30, 30, 40, 0.92);
+    color: #f4f4f9;
+    border-radius: 16px;
+    padding: 28px;
+    width: 120px;
+    min-width: 240px;
+    max-width: 92%;
+    max-height: 88%;
     overflow-y: auto;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2);
-    transform: scale(0.9);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.4);
+    backdrop-filter: blur(16px) saturate(120%);
+    transform: scale(0.9) translateY(10px);
     opacity: 0;
     transition: transform 300ms ease, opacity 300ms ease;
 }
 
 .popup-content--after-open {
-    transform: scale(1);
+    transform: scale(1) translateY(0);
     opacity: 1;
 }
 
 .popup-content--before-close {
-    transform: scale(0.9);
+    transform: scale(0.9) translateY(10px);
     opacity: 0;
 }
 

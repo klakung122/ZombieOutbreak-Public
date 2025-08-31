@@ -1,11 +1,11 @@
-// src/components/phase/DeadOverlay.jsx
-import React from 'react';
+import React from "react";
+import { createPortal } from "react-dom";
 
 export default function DeadOverlay({ isOpen = false }) {
     if (!isOpen) return null;
 
-    return (
-        <div className="dead-overlay">
+    const content = (
+        <div className="dead-overlay" role="dialog" aria-modal="true">
             <div className="dead-card" role="status" aria-live="polite">
                 <div className="dead-title">คุณตายแล้ว</div>
                 <div className="dead-sub">เข้าสู่โหมดผู้สังเกตการณ์</div>
@@ -15,4 +15,7 @@ export default function DeadOverlay({ isOpen = false }) {
             </div>
         </div>
     );
+
+    // ✅ ใช้ portal กัน overlay ไปติด layout อื่น ๆ (เช่น .add / .container)
+    return createPortal(content, document.body);
 }

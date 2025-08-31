@@ -194,7 +194,7 @@ export function initSocket(server, options = {}) {
             await conn.beginTransaction()
 
             const [[g]] = await conn.query(`
-      SELECT id, current_day, infection_mode_id, infection_percent
+      SELECT id, current_day, infection_mode_id, infection_percent, mode_id
       FROM games WHERE name=? LIMIT 1
     `, [T])
             if (!g) { await conn.rollback(); return summary }
@@ -202,22 +202,11 @@ export function initSocket(server, options = {}) {
             const gameId = g.id
             const dayNum = Number(g.current_day || 1)
 
-            // phase "คืนนี้"
             const phaseId = await getThisNightPhaseId(conn, gameId, dayNum)
             if (!phaseId) { await conn.rollback(); return summary }
 
-            // --- debug เล็กน้อย: คอนเฟิร์มว่ามี action คืนนี้จริง
-            const [[shootCnt]] = await conn.query(
-                `SELECT COUNT(*) AS c FROM actions WHERE game_id=? AND phase_id=? AND action_type='SHOOT'`,
-                [gameId, phaseId]
-            )
-            const [[biteCnt]] = await conn.query(
-                `SELECT COUNT(*) AS c FROM actions WHERE game_id=? AND phase_id=? AND action_type='BITE'`,
-                [gameId, phaseId]
-            )
-
-            // 1) หักกระสุน Hunter ที่ยิงคืนนี้
-            const [bulRes] = await conn.query(`
+            // 1) หักกระสุน
+            await conn.query(`
       UPDATE game_players gp
       JOIN (
         SELECT DISTINCT a.actor_player_id AS id
@@ -227,7 +216,7 @@ export function initSocket(server, options = {}) {
       SET gp.bullets_remaining = GREATEST(COALESCE(gp.bullets_remaining,0) - 1, 0)
     `, [gameId, phaseId])
 
-            // 2) ยิง -> ฆ่าเป้าหมายคืนนี้
+            // 2) ยิง -> ตาย
             const [killRes] = await conn.query(`
       UPDATE game_players gp
       JOIN (
@@ -239,9 +228,8 @@ export function initSocket(server, options = {}) {
       SET gp.is_alive = 0
       WHERE gp.game_id=? AND gp.is_alive=1
     `, [gameId, phaseId, gameId])
-            const deadAny = killRes.affectedRows > 0
+            let deadAny = killRes.affectedRows > 0
 
-            // เป้าที่โดนยิงคืนนี้ (กันโดนกัดซ้ำ)
             const [killedRows] = await conn.query(`
       SELECT DISTINCT a.target_player_id AS id
       FROM actions a
@@ -250,17 +238,15 @@ export function initSocket(server, options = {}) {
     `, [gameId, phaseId])
             const killed = new Set(killedRows.map(r => Number(r.id)))
 
-            // เขียนผลของ SHOOT
             await conn.query(`
       INSERT INTO action_results (action_id, result, notes)
-SELECT a.id, 'SUCCESS', 'shot by hunter'
-FROM actions a
-WHERE a.game_id=? AND a.phase_id=? AND a.action_type='SHOOT'
-  AND a.target_player_id IS NOT NULL
-ON DUPLICATE KEY UPDATE result='SUCCESS', notes='shot by hunter'
+      SELECT a.id, 'SUCCESS', 'shot by hunter'
+      FROM actions a
+      WHERE a.game_id=? AND a.phase_id=? AND a.action_type='SHOOT'
+        AND a.target_player_id IS NOT NULL
+      ON DUPLICATE KEY UPDATE result='SUCCESS', notes='shot by hunter'
     `, [gameId, phaseId])
 
-            // SHOOT ที่ไม่มี target -> FAIL (ถ้ายังไม่มีผล)
             await conn.query(`
       INSERT INTO action_results (action_id, result, notes)
       SELECT a.id, 'FAIL', 'no target'
@@ -271,7 +257,7 @@ ON DUPLICATE KEY UPDATE result='SUCCESS', notes='shot by hunter'
         AND ar.action_id IS NULL
     `, [gameId, phaseId])
 
-            // 3) สรุป BITE
+            // 3) BITE
             const [bites] = await conn.query(`
       SELECT a.id AS action_id, a.target_player_id
       FROM actions a
@@ -280,7 +266,6 @@ ON DUPLICATE KEY UPDATE result='SUCCESS', notes='shot by hunter'
 
             const infectedRoleId = await getRoleIdByCode(conn, 'INFECTED')
 
-            // เปอร์เซ็นต์ติดเชื้อ
             let effectivePercent
             if (Number(g.infection_mode_id) === 1) {
                 const z = await getZombieAliveCount(conn, gameId)
@@ -295,7 +280,6 @@ ON DUPLICATE KEY UPDATE result='SUCCESS', notes='shot by hunter'
                 const actionId = b.action_id
                 const targetId = b.target_player_id
 
-                // ข้ามถ้าไม่มีเป้าหมาย หรือถูกยิงตายไปแล้ว
                 if (!targetId || killed.has(targetId)) {
                     await conn.query(`
           INSERT INTO action_results (action_id, result, notes)
@@ -305,7 +289,6 @@ ON DUPLICATE KEY UPDATE result='SUCCESS', notes='shot by hunter'
                     continue
                 }
 
-                // ภูมิคุ้มกันคืนนี้
                 const immune =
                     await isProtectedThisNight(conn, gameId, phaseId, targetId) ||
                     await isTargetDoctor(conn, targetId)
@@ -319,30 +302,46 @@ ON DUPLICATE KEY UPDATE result='SUCCESS', notes='shot by hunter'
                     continue
                 }
 
-                // ทอยเปอร์เซ็นต์
                 const roll = Math.floor(Math.random() * 100) + 1
-                if (roll <= effectivePercent && infectedRoleId) {
-                    await conn.query(`
-  UPDATE game_players
-  SET role_id = ?, inspector_is_good = 0
-  WHERE id=? AND game_id=? AND is_alive=1
-`, [infectedRoleId, targetId, gameId])
+                if (roll <= effectivePercent) {
+                    if (Number(g.mode_id) === 2) {
+                        // โหมด 2: กัด = ตาย
+                        await conn.query(`
+            UPDATE game_players
+            SET is_alive = 0
+            WHERE id=? AND game_id=? AND is_alive=1
+          `, [targetId, gameId])
 
-                    await conn.query(`
-          INSERT INTO action_results (action_id, result, notes)
-          VALUES (?, 'SUCCESS', CONCAT('roll=',?))
-          ON DUPLICATE KEY UPDATE result='SUCCESS', notes=CONCAT('roll=',?)
-        `, [actionId, roll, roll])
+                        await conn.query(`
+            INSERT INTO action_results (action_id, result, notes)
+            VALUES (?, 'SUCCESS', CONCAT('roll=',?,' instant death'))
+            ON DUPLICATE KEY UPDATE result='SUCCESS', notes=CONCAT('roll=',?,' instant death')
+          `, [actionId, roll, roll])
 
-                    infectedAny = true
-                } else if (roll <= effectivePercent && !infectedRoleId) {
-                    await conn.query(`
-          INSERT INTO action_results (action_id, result, notes)
-          VALUES (?, 'FAIL', 'missing INFECTED role')
-          ON DUPLICATE KEY UPDATE result='FAIL', notes='missing INFECTED role'
-        `, [actionId])
+                        deadAny = true
+                    } else if (infectedRoleId) {
+                        // โหมดติดเชื้อ: กลายเป็น INFECTED
+                        await conn.query(`
+            UPDATE game_players
+            SET role_id = ?, inspector_is_good = 0
+            WHERE id=? AND game_id=? AND is_alive=1
+          `, [infectedRoleId, targetId, gameId])
+
+                        await conn.query(`
+            INSERT INTO action_results (action_id, result, notes)
+            VALUES (?, 'SUCCESS', CONCAT('roll=',?))
+            ON DUPLICATE KEY UPDATE result='SUCCESS', notes=CONCAT('roll=',?)
+          `, [actionId, roll, roll])
+
+                        infectedAny = true
+                    } else {
+                        await conn.query(`
+            INSERT INTO action_results (action_id, result, notes)
+            VALUES (?, 'FAIL', 'missing INFECTED role')
+            ON DUPLICATE KEY UPDATE result='FAIL', notes='missing INFECTED role'
+          `, [actionId])
+                    }
                 } else {
-                    // ✨ ตรงนี้แหละครับที่พิมพ์ผิดในเวอร์ชันก่อน — ต้องเป็น DUPLICATE
                     await conn.query(`
           INSERT INTO action_results (action_id, result, notes)
           VALUES (?, 'FAIL', CONCAT('roll=',?))
@@ -351,7 +350,7 @@ ON DUPLICATE KEY UPDATE result='SUCCESS', notes='shot by hunter'
                 }
             }
 
-            // 4) dynamic infection: อัปเดตเปอร์เซ็นต์สำหรับรอบถัดไป
+            // 4) dynamic infection (ถ้าใช้โหมด dynamic)
             if (Number(g.infection_mode_id) === 1) {
                 const z2 = await getZombieAliveCount(conn, gameId)
                 const nextPercent = chanceFromZombieCount(z2)
@@ -362,7 +361,7 @@ ON DUPLICATE KEY UPDATE result='SUCCESS', notes='shot by hunter'
             summary = { infected: infectedAny, dead: deadAny }
         } catch (e) {
             try { await conn.rollback() } catch { }
-            console.error('resolveNight error:', e) // ดู log ตรงนี้ถ้ายังไม่เปลี่ยนค่า
+            console.error('resolveNight error:', e)
         } finally {
             conn.release()
         }
@@ -449,7 +448,12 @@ ON DUPLICATE KEY UPDATE result='SUCCESS', notes='shot by hunter'
     function beginRole(token, roleCode, durationMs) {
         clearRoomTimer(token);
         const endAt = nowMs() + durationMs;
-        setRoomState(token, { roleCode, endAt });
+
+        // รีเซ็ต skippers ทุกครั้งที่เริ่มบทใหม่
+        const s = rooms.get(token) || {};
+        const skippers = new Set(); // เก็บ actor_player_id ที่กดข้ามบทนี้
+        setRoomState(token, { ...s, roleCode, endAt, skippers });
+
         io.to(token).emit('role:audio', { token, roleCode, type: 'wake', ts: nowMs() });
         io.to(token).emit('role:begin', { token, roleCode, endAt, serverNow: nowMs(), ts: nowMs() });
         return endAt;
@@ -503,15 +507,18 @@ ON DUPLICATE KEY UPDATE result='SUCCESS', notes='shot by hunter'
         clearRoomTimer(T);
         const s = rooms.get(T) || {};
         if (s.roleCode) {
-            io.to(T).emit('role:audio', { token: T, roleCode: s.roleCode, type: 'sleep', ts: nowMs() })
+            io.to(T).emit('role:audio', { token: T, roleCode: s.roleCode, type: 'sleep', ts: nowMs() });
         }
         const timer = setTimeout(() => {
             const s2 = rooms.get(T) || {};
-            // ขยับ idx + ไปต่อ
-            setRoomState(T, { timer: null, idx: (s2.idx ?? 0) + 1 });
+            setRoomState(T, {
+                timer: null,
+                idx: (s2.idx ?? 0) + 1,
+                skippers: new Set(), // เคลียร์เมื่อจบบทนี้
+            });
             internalAdvance(T).catch(() => {
                 clearRoomTimer(T);
-                setRoomState(T, { roleCode: null, endAt: null });
+                setRoomState(T, { roleCode: null, endAt: null, skippers: new Set() });
                 io.to(T).emit('role:cancel', { token: T, ts: nowMs() });
             });
         }, BETWEEN_ROLE_MS + Math.max(0, extraDelayMs));
@@ -535,16 +542,50 @@ ON DUPLICATE KEY UPDATE result='SUCCESS', notes='shot by hunter'
             if (!phaseId) return;
 
             const alive = await countAliveActorsForRole(conn, g.id, roleCode);
-            const acted = await countActionsThisNight(conn, g.id, phaseId, roleCode);
+            const type = getActionTypeFromRole(roleCode);
+            let acted = 0;
+            let actedActors = new Set();
+            if (type) {
+                const [rowsActed] = await conn.query(
+                    `SELECT DISTINCT actor_player_id AS actorId
+     FROM actions WHERE game_id=? AND phase_id=? AND action_type=?`,
+                    [g.id, phaseId, type]
+                );
+                actedActors = new Set(rowsActed.map(r => Number(r.actorId)));
+                acted = actedActors.size;
+            }
 
-            // ถ้าบทนี้มี 0 คนอยู่ ก็ถือว่าพร้อมไปต่อทันที
-            const ready = (alive === 0) || (acted >= alive && alive > 0);
+            let skipCount = 0;
+            const sNow = rooms.get(T) || {};
+            if (sNow.skippers instanceof Set && sNow.skippers.size > 0) {
+                // ตรวจสอบว่า skippers เหล่านี้ยังมีชีวิต และเป็นบทนี้จริง (กันเผื่อเปลี่ยนบททันที)
+                const ids = [...sNow.skippers];
+                if (ids.length) {
+                    const [aliveRoleRows] = await conn.query(
+                        `SELECT gp.id
+       FROM game_players gp
+       JOIN roles r ON r.id = gp.role_id
+       JOIN games g ON g.id = gp.game_id
+       WHERE gp.id IN (${ids.map(() => '?').join(',')})
+         AND gp.is_alive=1
+         AND UPPER(r.code)=UPPER(?)
+         AND g.name=?`,
+                        [...ids, roleCode, T]
+                    );
+                    const aliveSkippers = new Set(aliveRoleRows.map(r => Number(r.id)));
+                    skipCount = ids.filter(id => aliveSkippers.has(id) && !actedActors.has(id)).length;
+                }
+            }
+
+            const actedPlusSkips = acted + skipCount;
+
+            // ถ้าบทนี้มี 0 คนอยู่ -> พร้อมไปต่อทันที
+            const ready = (alive === 0) || (actedPlusSkips >= alive && alive > 0);
             if (!ready) return;
 
-            // 🧠 เว้นมาตรฐาน 5 วิอยู่ใน queueAdvanceAfterDelay อยู่แล้ว
-            // 🔎 เพิ่มพิเศษ 5 วิ "เฉพาะ Inspector ที่มีการกดจริง" (acted > 0)
+            // เพิ่ม delay พิเศษเฉพาะ Inspector ที่ "มีการกดจริง" เท่านั้นตามเดิม
             const roleU = String(roleCode).toUpperCase();
-            const didAct = acted > 0;
+            const didAct = acted > 0; // นับเฉพาะกด action จริง ไม่รวม skip
             const extra = (roleU === 'INSPECTOR' && didAct) ? INSPECTOR_EXTRA_DELAY_MS : 0;
 
             await queueAdvanceAfterDelay(T, extra);
@@ -561,7 +602,7 @@ ON DUPLICATE KEY UPDATE result='SUCCESS', notes='shot by hunter'
             await conn.beginTransaction()
 
             const [[g]] = await conn.query(
-                'SELECT id, current_day FROM games WHERE name=? LIMIT 1', [T]
+                'SELECT id, current_day, mode_id FROM games WHERE name=? LIMIT 1', [T]
             )
             if (!g) { await conn.rollback(); return }
             const gameId = g.id
@@ -612,6 +653,7 @@ ON DUPLICATE KEY UPDATE result='SUCCESS', notes='shot by hunter'
                     infected: Boolean(summary?.infected),
                     dead: Boolean(summary?.dead),
                 },
+                modeId: g.mode_id,
                 plan: { wakeAt, deadAt, infectedAt }
             })
             io.to(T).emit('players:update', { token: T, reason: 'role-changed', ts: nowMs() })
@@ -944,7 +986,7 @@ ON DUPLICATE KEY UPDATE result='SUCCESS', notes='shot by hunter'
                     try { if (globalThis.runNight) await globalThis.runNight(io, T); }
                     catch (e) { console.error('runNight error', e); }
                 })().catch(console.error);
-            }, 3000);
+            }, 10000);
         } catch (e) {
             try { await conn.rollback(); } catch { }
             console.error('finalizeDayAndStartNight error:', e);
@@ -1079,6 +1121,33 @@ ON DUPLICATE KEY UPDATE result='SUCCESS', notes='shot by hunter'
             if (!T) return;
             // ✅ ใช้ตัวเดียวกับเส้นทาง “โหวตครบ” และ server timer
             await finalizeDayAndStartNight(T);
+        });
+
+        socket.on('role:skip', async ({ token, roleCode, actorId }) => {
+            const T = String(token || '').toUpperCase().trim();
+            if (!T || !Number.isInteger(actorId) || !roleCode) return;
+
+            const s = rooms.get(T) || {};
+            // ต้องเป็นบทเดียวกันกับที่กำลังรัน
+            if (!s.roleCode || String(s.roleCode).toUpperCase() !== String(roleCode).toUpperCase()) return;
+
+            // ตรวจสอบใน DB ว่าผู้เล่นนี้อยู่ในเกมนี้จริง, ยังมีชีวิต และบทตรงกัน
+            const [[row]] = await pool.query(`
+    SELECT gp.id, gp.is_alive, UPPER(r.code) AS role_code
+    FROM game_players gp
+    JOIN games g ON g.id = gp.game_id
+    JOIN roles r ON r.id = gp.role_id
+    WHERE gp.id=? AND g.name=? LIMIT 1
+  `, [actorId, T]);
+
+            if (!row) return;
+            if (Number(row.is_alive) !== 1) return;
+            if (String(row.role_code).toUpperCase() !== String(roleCode).toUpperCase()) return;
+
+            // บันทึกว่า actorId "ข้าม" บทนี้แล้ว
+            const newSet = new Set(s.skippers instanceof Set ? s.skippers : []);
+            newSet.add(actorId);
+            setRoomState(T, { skippers: newSet });
         });
 
         socket.on('role:advance', async ({ token, roleCode }) => {

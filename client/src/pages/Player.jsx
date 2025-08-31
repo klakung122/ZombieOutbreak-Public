@@ -7,6 +7,7 @@ import ModalWrapper from '../components/ModalWrapper'
 import { QRCodeCanvas } from 'qrcode.react'
 import { getPlayerSession, savePlayerSession, clearPlayerSession } from '../utils/storage'
 import { socket } from '../socket'
+import Swal from 'sweetalert2'
 
 const API_BASE = import.meta.env.VITE_API_BASE
 
@@ -56,7 +57,14 @@ function Player({ token, onStart }) {
 
     const handleJoin = async () => {
         const name = nameInput.trim();
-        if (!name) return alert('กรุณากรอกชื่อ');
+        if (!name) {
+            Swal.fire({
+                icon: 'warning',
+                title: 'กรุณากรอกชื่อ',
+                confirmButtonText: 'ตกลง',
+            });
+            return;
+        }
 
         try {
             const res = await axios.post(`${API_BASE}/api/games/${token}/join`, { playerName: name });
@@ -68,21 +76,49 @@ function Player({ token, onStart }) {
 
                 setJoined(true);
                 fetchPlayers();
+
+                Swal.fire({
+                    icon: 'success',
+                    title: 'เข้าห้องสำเร็จ!',
+                    text: `${name} เข้าห้องเรียบร้อยแล้ว`,
+                    timer: 1500,
+                    showConfirmButton: false,
+                });
             } else {
-                alert(res.data.error || 'เข้าห้องไม่สำเร็จ');
+                Swal.fire({
+                    icon: 'error',
+                    title: 'เข้าห้องไม่สำเร็จ',
+                    text: res.data.error || 'ลองใหม่อีกครั้ง',
+                });
             }
         } catch (e) {
             if (axios.isAxiosError(e) && e.response) {
                 if (e.response.status === 409) {
-                    alert('มีคนใช้ชื่อนี้แล้ว เลือกชื่ออื่นนะ');
+                    Swal.fire({
+                        icon: 'error',
+                        title: 'ชื่อซ้ำ',
+                        text: 'มีคนใช้ชื่อนี้แล้ว เลือกชื่ออื่นนะ',
+                    });
                 } else if (e.response.data?.error) {
-                    alert(e.response.data.error);
+                    Swal.fire({
+                        icon: 'error',
+                        title: 'ผิดพลาด',
+                        text: e.response.data.error,
+                    });
                 } else {
-                    alert('เกิดข้อผิดพลาดตอนเข้าห้อง');
+                    Swal.fire({
+                        icon: 'error',
+                        title: 'ผิดพลาด',
+                        text: 'เกิดข้อผิดพลาดตอนเข้าห้อง',
+                    });
                 }
             } else {
                 console.error(e);
-                alert('เกิดข้อผิดพลาดตอนเข้าห้อง');
+                Swal.fire({
+                    icon: 'error',
+                    title: 'ผิดพลาด',
+                    text: 'เกิดข้อผิดพลาดตอนเข้าห้อง',
+                });
             }
         }
     };
@@ -197,20 +233,52 @@ function Player({ token, onStart }) {
 
     const copyLink = async () => {
         await navigator.clipboard.writeText(roomUrl)
-        alert('คัดลอกลิงก์แล้ว!')
+
+        Swal.fire({
+            toast: true,
+            position: 'top',   // หรือ 'bottom-end'
+            icon: 'success',
+            title: 'คัดลอกลิงก์แล้ว!',
+            showConfirmButton: false,
+            timer: 2000,
+            timerProgressBar: true,
+        })
     }
 
     const handleKick = useCallback(async (pid) => {
-        if (!confirm('ลบผู้เล่นคนนี้ออกจากห้องใช่ไหม?')) return
+        const result = await Swal.fire({
+            title: 'ยืนยันการลบ?',
+            text: 'ลบผู้เล่นคนนี้ออกจากห้องใช่ไหม?',
+            icon: 'warning',
+            showCancelButton: true,
+            confirmButtonText: 'ใช่, ลบเลย',
+            cancelButtonText: 'ยกเลิก',
+            reverseButtons: true,
+        })
+
+        if (!result.isConfirmed) return
+
         try {
             setLoading(true)
             await axios.delete(`${API_BASE}/api/games/${token}/players/${pid}`)
-            // ไม่จำเป็นต้อง refetch เพราะ server จะ emit 'players:update'
-            // แต่จะทำ optimistic ก็ได้:
+
+            // optimistic update
             setPlayers(prev => prev.filter(p => p.id !== pid))
+
+            Swal.fire({
+                icon: 'success',
+                title: 'ลบสำเร็จ',
+                text: 'ผู้เล่นถูกลบออกจากห้องแล้ว',
+                timer: 1500,
+                showConfirmButton: false,
+            })
         } catch (e) {
             console.error(e)
-            alert(e?.response?.data?.error || 'ลบไม่สำเร็จ')
+            Swal.fire({
+                icon: 'error',
+                title: 'ผิดพลาด',
+                text: e?.response?.data?.error || 'ลบไม่สำเร็จ',
+            })
         } finally {
             setLoading(false)
         }
@@ -218,13 +286,26 @@ function Player({ token, onStart }) {
 
     const handleStartGame = async () => {
         try {
-            // แนะนำให้ส่ง playerId ไปด้วย เพื่อให้เซิร์ฟเวอร์เช็คสิทธิ์หัวห้อง
+            // ส่ง playerId ไปด้วย เพื่อให้เซิร์ฟเวอร์เช็คสิทธิ์หัวห้อง
             await axios.post(`${API_BASE}/api/games/${token}/pending`, {
                 playerId: session?.playerId,
             })
+
+            Swal.fire({
+                icon: 'success',
+                title: 'เริ่มเกมสำเร็จ!',
+                text: 'เกมกำลังจะเริ่มต้นแล้ว',
+                timer: 1500,
+                showConfirmButton: false,
+            })
+
             onStart?.()
         } catch (e) {
-            alert(e?.response?.data?.error || 'เริ่มเกมไม่สำเร็จ')
+            Swal.fire({
+                icon: 'error',
+                title: 'เริ่มเกมไม่สำเร็จ',
+                text: e?.response?.data?.error || 'โปรดลองอีกครั้ง',
+            })
         }
     }
 
@@ -276,7 +357,7 @@ function Player({ token, onStart }) {
                 <div className="invite-modal">
                     <div
                         ref={qrBoxRef}
-                        style={{ display: 'grid', placeItems: 'center', padding: '16px', background: '#fff', borderRadius: 12 }}
+                        style={{ display: 'grid', justifyContent: 'center', padding: '16px', background: '#fff', borderRadius: 12 }}
                     >
                         <QRCodeCanvas
                             value={roomUrl}
@@ -285,7 +366,7 @@ function Player({ token, onStart }) {
                         />
                     </div>
 
-                    <button type="button" className="btn-copy" onClick={copyLink}>คัดลอกลิงก์</button>
+                    <button type="button" className="btn-add" onClick={copyLink}>คัดลอกลิงก์</button>
                 </div>
             </ModalWrapper>
         </div>

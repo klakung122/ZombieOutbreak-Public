@@ -1,0 +1,356 @@
+:root {
+    --zg-max: 980px;
+    --zg-radius: 16px;
+    --zg-bg: #0b1020;
+    --zg-card: rgba(255, 255, 255, 0.08);
+    --zg-border: rgba(255, 255, 255, 0.12);
+    --zg-text: #e9ecf1;
+    --zg-muted: #b9c0cf;
+    --zg-accent-1: #7c3aed;
+    /* purple */
+    --zg-accent-2: #a570ff;
+    /* cyan */
+    --zg-glow: 0 10px 30px rgba(124, 58, 237, 0.35), 0 2px 12px rgba(34, 238, 126, 0.25);
+}
+
+@media (prefers-color-scheme: light) {
+    :root {
+        --zg-bg: #f7f8fc;
+        --zg-card: rgba(10, 14, 25, 0.04);
+        --zg-border: rgba(10, 14, 25, 0.08);
+        --zg-text: #0e1326;
+        --zg-muted: #516079;
+    }
+}
+
+/* Layout */
+.zg-guide {
+    position: relative;
+    color: var(--zg-text);
+    min-height: 100svh;
+    padding: 40px 20px 80px;
+    overflow-x: hidden;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans Thai", "Sarabun", sans-serif;
+    background: var(--zg-bg);
+}
+
+.zg-bg {
+    position: fixed;
+    inset: -20vh -10vw -20vh -10vw;
+    background:
+        radial-gradient(60vw 60vh at 20% 10%, rgba(124, 58, 237, .35), transparent 60%),
+        radial-gradient(60vw 60vh at 80% 30%, rgba(34, 238, 126, 0.25), transparent 60%),
+        radial-gradient(80vw 70vh at 50% 100%, rgba(124, 58, 237, .2), transparent 60%);
+    filter: blur(40px) saturate(120%);
+    pointer-events: none;
+}
+
+/* Hero */
+.zg-hero {
+    max-width: var(--zg-max);
+    margin: 0 auto 24px;
+    text-align: center;
+}
+
+.zg-title {
+    font-size: clamp(28px, 4.5vw, 48px);
+    line-height: 1.1;
+    letter-spacing: 0.3px;
+    margin: 0 0 10px;
+}
+
+.zg-sub {
+    display: block;
+    font-size: clamp(12px, 2.2vw, 14px);
+    font-weight: 600;
+    letter-spacing: 0.4px;
+    background: linear-gradient(90deg, var(--zg-accent-1), var(--zg-accent-2));
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    margin-top: 6px;
+}
+
+.zg-desc {
+    margin: 0 auto 16px;
+    max-width: 780px;
+    color: var(--zg-muted);
+}
+
+/* TOC */
+.zg-toc {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 8px 10px;
+    justify-content: center;
+    margin-top: 12px;
+}
+
+.zg-toc a {
+    text-decoration: none;
+    color: var(--zg-text);
+    font-size: 14px;
+    padding: 8px 12px;
+    border: 1px solid var(--zg-border);
+    border-radius: 999px;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.02));
+    backdrop-filter: blur(6px);
+    transition: transform .15s ease, border-color .2s ease;
+}
+
+.zg-toc a:hover {
+    transform: translateY(-1px);
+    border-color: rgba(255, 255, 255, 0.22);
+}
+
+/* Card */
+.zg-card {
+    max-width: var(--zg-max);
+    margin: 16px auto;
+    padding: 20px clamp(16px, 3vw, 28px);
+    background: var(--zg-card);
+    border: 1px solid var(--zg-border);
+    border-radius: var(--zg-radius);
+    box-shadow: var(--zg-glow);
+    backdrop-filter: blur(10px);
+}
+
+.zg-h2 {
+    margin: 0 0 12px;
+    font-size: clamp(18px, 3.2vw, 24px);
+}
+
+/* Lists */
+.zg-list {
+    padding-left: 18px;
+}
+
+.zg-list li {
+    margin: 6px 0;
+}
+
+.zg-sublist {
+    padding-left: 18px;
+    margin-top: 6px;
+}
+
+/* Goals */
+.zg-goals {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: grid;
+    gap: 10px;
+}
+
+.zg-goals li {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+/* Pills */
+.pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: .2px;
+    border: 1px solid var(--zg-border);
+    background: rgba(255, 255, 255, 0.08);
+    white-space: nowrap;
+}
+
+.pill::before {
+    content: "";
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    opacity: .9;
+}
+
+.pill.human::before {
+    background: #60a5fa;
+}
+
+.pill.zombie::before {
+    background: #f87171;
+}
+
+.pill.madman::before {
+    background: #f59e0b;
+}
+
+.pill.doctor::before {
+    background: #34d399;
+}
+
+.pill.police::before {
+    background: #93c5fd;
+}
+
+.pill.hunter::before {
+    background: #f472b6;
+}
+
+.pill.inspector::before {
+    background: #a78bfa;
+}
+
+.pill.carrier::before {
+    background: #22d3ee;
+}
+
+/* Night Steps */
+.zg-note {
+    color: var(--zg-muted);
+    margin-bottom: 14px;
+}
+
+.zg-steps {
+    counter-reset: step;
+    list-style: none;
+    padding: 0;
+    display: grid;
+    gap: 12px;
+}
+
+.zg-steps>li {
+    counter-increment: step;
+}
+
+.zg-step {
+    position: relative;
+    padding: 16px 16px 16px 52px;
+    border: 1px dashed var(--zg-border);
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.04);
+}
+
+.zg-steps>li .zg-step::before {
+    content: counter(step);
+    position: absolute;
+    left: 14px;
+    top: 14px;
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    display: grid;
+    place-items: center;
+    font-weight: 800;
+    background: linear-gradient(135deg, var(--zg-accent-1), var(--zg-accent-2));
+    color: #fff;
+    box-shadow: 0 6px 16px rgba(0, 0, 0, .25);
+}
+
+.zg-step-title {
+    font-weight: 800;
+    margin-bottom: 8px;
+    letter-spacing: .2px;
+}
+
+.zg-bullets {
+    padding-left: 18px;
+    margin: 6px 0 0;
+}
+
+.zg-muted {
+    color: var(--zg-muted);
+    margin: 6px 0 0;
+}
+
+.zg-alert {
+    margin-top: 14px;
+    padding: 14px 16px;
+    border-radius: 12px;
+    background: linear-gradient(180deg, rgba(34, 211, 238, .12), rgba(124, 58, 237, .12));
+    border: 1px solid rgba(255, 255, 255, .18);
+}
+
+/* Win grid */
+.zg-wingrid {
+    display: grid;
+    gap: 12px;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+}
+
+.zg-win {
+    padding: 14px;
+    border: 1px solid var(--zg-border);
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.05);
+}
+
+.zg-win-title {
+    font-weight: 800;
+    margin-bottom: 6px;
+}
+
+.zg-win-body {
+    color: var(--zg-muted);
+}
+
+/* Role sets */
+.zg-roleset {
+    display: grid;
+    gap: 12px;
+}
+
+.zg-roleset-item {
+    padding: 12px;
+    border: 1px solid var(--zg-border);
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.05);
+    display: grid;
+    gap: 8px;
+}
+
+.zg-roleset-size {
+    font-weight: 800;
+}
+
+.zg-roleset-roles {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+/* Footer */
+.zg-footer {
+    max-width: var(--zg-max);
+    margin: 18px auto 0;
+    text-align: center;
+    color: var(--zg-muted);
+    display: grid;
+    gap: 8px;
+}
+
+.zg-cta {
+    display: inline-block;
+    text-decoration: none;
+    font-weight: 800;
+    letter-spacing: .2px;
+    padding: 12px 16px;
+    border-radius: 999px;
+    background: linear-gradient(135deg, var(--zg-accent-1), var(--zg-accent-2));
+    color: #fff;
+    box-shadow: var(--zg-glow);
+}
+
+.zg-small {
+    font-size: 12px;
+}
+
+/* Responsive niceties */
+@media (max-width: 520px) {
+    .zg-card {
+        padding: 16px 14px;
+    }
+
+    .zg-step {
+        padding-left: 48px;
+    }
+}

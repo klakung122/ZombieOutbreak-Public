@@ -9,77 +9,80 @@ export const createGame = async (req, res) => {
         // หา mode_id
         const [modes] = await conn.query(
             "SELECT id FROM game_modes WHERE code = ? LIMIT 1",
-            [gameMode?.toUpperCase()]
+            [String(gameMode || '').toUpperCase()]
         );
         const modeId = modes.length ? modes[0].id : null;
 
-        // หา infection_mode_id
+        // infection mode
         let infectionModeId = 1;
         let infectionPercent = 100;
         if (infectionMode === "100") {
-            infectionModeId = 0;
-            infectionPercent = 100;
+            infectionModeId = 0; infectionPercent = 100;
         } else if (infectionMode === "zombie-based") {
-            infectionModeId = 1;
-            infectionPercent = 100;
+            infectionModeId = 1; infectionPercent = 100;
         } else {
-            // กันค่าหลุด: default เป็น zombie-based
-            infectionModeId = 1;
-            infectionPercent = 100;
+            infectionModeId = 1; infectionPercent = 100;
         }
 
-        // gen token ไม่ซ้ำ
-        function generateToken(length = 5) {
-            const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-            let result = "";
-            for (let i = 0; i < length; i++) {
-                result += chars.charAt(Math.floor(Math.random() * chars.length));
-            }
-            return result;
-        }
-        async function generateUniqueToken() {
-            // กันชน name ซ้อนกับเกมที่มีอยู่
-            let token = generateToken(5);
-            // ลูปจนกว่าจะไม่ซ้ำ (โอกาสซ้ำน้อยมาก แต่ทำให้ชัวร์)
-            // ใช้ LIMIT เพื่อความไว
-            // หมายเหตุ: ใส่ index ที่ games.name ด้วยจะเร็วขึ้น
-            // CREATE UNIQUE INDEX uq_games_name ON games(name);
-            // (ถ้าใส่ UNIQUE แล้ว จะรับประกันชั้น DB อีกชั้นหนึ่ง)
-            let tries = 0;
-            while (tries < 5) {
-                const [dup] = await conn.query(
-                    "SELECT 1 FROM games WHERE name = ? LIMIT 1",
-                    [token]
-                );
-                if (!dup.length) return token;
-                token = generateToken(5);
-                tries++;
-            }
-            return token; // ปล่อยไป ถ้าโชคร้ายจริงๆ ให้ UNIQUE ที่ DB ช่วยกันอีกชั้น
-        }
+        // สุ่ม token: A-Z0-9 ความยาว 5 ตัว
+        const CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        const genToken = (len = 5) =>
+            Array.from({ length: len }, () => CHARS[Math.floor(Math.random() * CHARS.length)]).join("");
 
-        const token = await generateUniqueToken();
+        // พยายาม insert สูงสุด N ครั้ง กันกรณีชน UNIQUE
+        const MAX_TRIES = 8;
+        let token = "";
+        let gameId = 0, playerId = 0;
 
         await conn.beginTransaction();
+        for (let i = 0; i < MAX_TRIES; i++) {
+            token = genToken(5);
 
-        // insert เกม
-        const [gameResult] = await conn.query(
-            `INSERT INTO games (name, status, mode_id, infection_mode_id, infection_percent)
-       VALUES (?, 'lobby', ?, ?, ?)`,
-            [token, modeId, infectionModeId, infectionPercent]
-        );
-        const gameId = gameResult.insertId;
+            try {
+                // insert เกม
+                const [gameResult] = await conn.query(
+                    `INSERT INTO games (name, status, mode_id, infection_mode_id, infection_percent)
+           VALUES (?, 'lobby', ?, ?, ?)`,
+                    [token, modeId, infectionModeId, infectionPercent]
+                );
+                gameId = gameResult.insertId;
 
-        // insert player แรกเป็น host
-        const [playerResult] = await conn.query(
-            `INSERT INTO game_players (game_id, player_name, role_id, is_alive, is_host)
-       VALUES (?, ?, NULL, 1, 1)`,
-            [gameId, playerName]
-        );
-        const playerId = playerResult.insertId;
+                // insert player แรกเป็น host
+                const [playerResult] = await conn.query(
+                    `INSERT INTO game_players (game_id, player_name, role_id, is_alive, is_host)
+           VALUES (?, ?, NULL, 1, 1)`,
+                    [gameId, playerName]
+                );
+                playerId = playerResult.insertId;
 
-        await conn.commit();
-        res.json({ ok: true, gameId, token, playerId, isHost: true });
+                // สำเร็จ ออกจากลูป
+                await conn.commit();
+                return res.json({ ok: true, gameId, token, playerId, isHost: true });
+            } catch (err) {
+                // ชน UNIQUE ที่ games.name -> roll back แล้วลองสุ่มใหม่
+                // (MySQL code: ER_DUP_ENTRY = 'ER_DUP_ENTRY' หรือ errno 1062)
+                const errno = err?.errno || err?.code;
+                const isDup =
+                    err?.code === 'ER_DUP_ENTRY' ||
+                    err?.errno === 1062 ||
+                    (typeof err?.message === 'string' && err.message.includes('uq_games_name'));
+
+                if (isDup) {
+                    // ยกเลิกเฉพาะงานรอบนี้ก่อน แล้วลองใหม่ภายใน transaction เดิมไม่ได้
+                    // → ต้อง rollback แล้วเริ่ม transaction ใหม่
+                    try { await conn.rollback(); } catch { }
+                    await conn.beginTransaction();
+                    continue; // try ถัดไป
+                }
+
+                // ถ้าไม่ใช่ duplicate -> โยนออก
+                throw err;
+            }
+        }
+
+        // ถ้าครบ MAX_TRIES แล้วยังชน ให้ fail
+        try { await conn.rollback(); } catch { }
+        return res.status(500).json({ ok: false, error: "Cannot allocate unique room name, please retry." });
     } catch (err) {
         console.error(err);
         try { await conn.rollback(); } catch { }

@@ -30,7 +30,7 @@ CREATE TABLE `action_results` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `action_id` (`action_id`),
   CONSTRAINT `fk_ar_action` FOREIGN KEY (`action_id`) REFERENCES `actions` (`id`) ON DELETE CASCADE
-) ENGINE=InnoDB AUTO_INCREMENT=101 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=109 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -66,7 +66,7 @@ CREATE TABLE `actions` (
   CONSTRAINT `fk_act_game` FOREIGN KEY (`game_id`) REFERENCES `games` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_act_phase` FOREIGN KEY (`phase_id`) REFERENCES `phases` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_act_target` FOREIGN KEY (`target_player_id`) REFERENCES `game_players` (`id`) ON DELETE SET NULL
-) ENGINE=InnoDB AUTO_INCREMENT=389 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=413 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -131,7 +131,7 @@ CREATE TABLE `game_players` (
   KEY `idx_gp_inspector` (`game_id`,`inspector_is_good`),
   CONSTRAINT `fk_gp_game` FOREIGN KEY (`game_id`) REFERENCES `games` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_gp_role` FOREIGN KEY (`role_id`) REFERENCES `roles` (`id`)
-) ENGINE=InnoDB AUTO_INCREMENT=1467 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=1576 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -161,7 +161,7 @@ CREATE TABLE `game_role_allocations` (
   KEY `fk_gra_role` (`role_id`),
   CONSTRAINT `fk_gra_game` FOREIGN KEY (`game_id`) REFERENCES `games` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_gra_role` FOREIGN KEY (`role_id`) REFERENCES `roles` (`id`)
-) ENGINE=InnoDB AUTO_INCREMENT=916 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=988 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -191,9 +191,10 @@ CREATE TABLE `games` (
   `infection_mode_id` int DEFAULT '1',
   `infection_percent` tinyint unsigned DEFAULT '100',
   PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_games_name` (`name`),
   KEY `fk_games_mode` (`mode_id`),
   CONSTRAINT `fk_games_mode` FOREIGN KEY (`mode_id`) REFERENCES `game_modes` (`id`) ON DELETE SET NULL
-) ENGINE=InnoDB AUTO_INCREMENT=280 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=299 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -222,7 +223,7 @@ CREATE TABLE `phases` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_game_day_phase` (`game_id`,`day_number`,`phase`),
   CONSTRAINT `fk_ph_game` FOREIGN KEY (`game_id`) REFERENCES `games` (`id`) ON DELETE CASCADE
-) ENGINE=InnoDB AUTO_INCREMENT=869 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=1073 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -268,7 +269,7 @@ CREATE TABLE `roles` (
 
 LOCK TABLES `roles` WRITE;
 /*!40000 ALTER TABLE `roles` DISABLE KEYS */;
-INSERT INTO `roles` VALUES (1,'ALPHA','Alpha Zombie',1,1,0,0,1,0,0,0,0,'กัดได้คืนละ 1'),(2,'INFECTED','Infected Zombie',1,1,0,0,0,0,0,0,0,'โดนกัดแล้วกลายเป็น'),(3,'CARRIER','Carrier',1,1,0,1,0,0,0,0,0,'พาหะ ตรวจไม่เจอโดย Inspector'),(4,'HUMAN','Human',2,0,0,0,0,0,0,0,0,'ชาวบ้านธรรมดา'),(5,'DOCTOR','Doctor',2,0,1,0,0,1,0,0,0,'ป้องกัน 1 คน/คืน ห้ามซ้ำเป้าคืนติด'),(6,'POLICE','Police',2,0,0,0,0,0,1,0,0,'กัก 1 คน/คืน ห้ามซ้ำเป้าคืนติด'),(7,'HUNTER','Hunter',2,0,0,0,0,0,0,0,1,'ยิงได้ 1 ครั้ง (ช่วงกลางวัน)'),(8,'INSPECTOR','Inspector',2,0,0,0,0,0,0,1,0,'ตรวจ 1 คน/คืน (Carrier โชว์เป็น Human)'),(9,'MADMAN','Madman',3,0,0,0,0,0,0,0,0,'โดนโหวตออก = ชนะเดี่ยว');
+INSERT INTO `roles` VALUES (1,'ALPHA','Alpha Zombie',1,1,0,0,1,0,0,0,0,'กัดได้คืนละ 1'),(2,'INFECTED','Infected Zombie',1,1,0,0,0,0,0,0,0,'โดนกัดแล้วกลายเป็น'),(3,'CARRIER','Carrier',1,1,0,1,0,0,0,0,0,'พาหะ ตรวจไม่เจอโดย Inspector'),(4,'HUMAN','Human',2,0,0,0,0,0,0,0,0,'ชาวบ้านธรรมดา'),(5,'DOCTOR','Doctor',2,0,1,0,0,1,0,0,0,'ป้องกัน 1 คน/คืน ห้ามซ้ำจากคืนที่แล้ว'),(6,'POLICE','Police',2,0,0,0,0,0,1,0,0,'กัก 1 คน/คืน ห้ามซ้ำจากคืนที่แล้ว'),(7,'HUNTER','Hunter',2,0,0,0,0,0,0,0,1,'ยิงได้ 1 ครั้ง'),(8,'INSPECTOR','Inspector',2,0,0,0,0,0,0,1,0,'ตรวจ 1 คน/คืน (Carrier โชว์เป็น Human)'),(9,'MADMAN','Madman',3,0,0,0,0,0,0,0,0,'โดนโหวตออก = ชนะเดี่ยว');
 /*!40000 ALTER TABLE `roles` ENABLE KEYS */;
 UNLOCK TABLES;
 
@@ -321,7 +322,7 @@ CREATE TABLE `vote_results` (
   CONSTRAINT `fk_vr_game` FOREIGN KEY (`game_id`) REFERENCES `games` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_vr_phase` FOREIGN KEY (`phase_id`) REFERENCES `phases` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_vr_target` FOREIGN KEY (`target_player_id`) REFERENCES `game_players` (`id`) ON DELETE SET NULL
-) ENGINE=InnoDB AUTO_INCREMENT=329 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=426 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -357,7 +358,7 @@ CREATE TABLE `votes` (
   CONSTRAINT `fk_votes_game` FOREIGN KEY (`game_id`) REFERENCES `games` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_votes_phase` FOREIGN KEY (`phase_id`) REFERENCES `phases` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_votes_target` FOREIGN KEY (`target_player_id`) REFERENCES `game_players` (`id`) ON DELETE SET NULL
-) ENGINE=InnoDB AUTO_INCREMENT=2834 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=3542 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -382,4 +383,4 @@ UNLOCK TABLES;
 /*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;
 /*!40111 SET SQL_NOTES=@OLD_SQL_NOTES */;
 
--- Dump completed on 2025-08-31  2:45:34
+-- Dump completed on 2025-08-31 18:11:53

@@ -125,6 +125,7 @@ export default function HunterCard({
             setSelectedId(null)
             setLocked(true)
             // ไม่เรียก API เพราะเป็นการ "ไม่ใช้" ความสามารถ
+            socket.emit('role:skip', { token, roleCode: 'HUNTER', actorId: meId })
             socket.emit('role:advance', { token, roleCode: 'HUNTER' })
             await Swal.fire({ icon: 'success', title: 'ข้ามคืนนี้แล้ว', timer: 800, showConfirmButton: false })
         } finally {
@@ -159,7 +160,7 @@ export default function HunterCard({
 
                 // ⬇️ ปุ่มข้ามคืนนี้
                 allowSkip
-                skipLabel="ข้ามคืนนี้"
+                skipLabel="ข้าม"
                 skipDisabled={uiBusy || locked}
                 skipPosition="top"
                 onSkip={handleSkipTonight}
