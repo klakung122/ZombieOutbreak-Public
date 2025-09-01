@@ -41,8 +41,8 @@ export const createGame = async (req, res) => {
             try {
                 // insert เกม
                 const [gameResult] = await conn.query(
-                    `INSERT INTO games (name, status, mode_id, infection_mode_id, infection_percent)
-           VALUES (?, 'lobby', ?, ?, ?)`,
+                    `INSERT INTO games (name, status, mode_id, infection_mode_id, infection_percent, expires_at)
+   VALUES (?, 'lobby', ?, ?, ?, DATE_ADD(NOW(), INTERVAL 24 HOUR))`,
                     [token, modeId, infectionModeId, infectionPercent]
                 );
                 gameId = gameResult.insertId;

@@ -187,12 +187,14 @@ CREATE TABLE `games` (
   `current_day` int NOT NULL DEFAULT '1',
   `current_phase` enum('night','day') CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT 'day',
   `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `expires_at` datetime DEFAULT NULL,
   `mode_id` int DEFAULT NULL,
   `infection_mode_id` int DEFAULT '1',
   `infection_percent` tinyint unsigned DEFAULT '100',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_games_name` (`name`),
   KEY `fk_games_mode` (`mode_id`),
+  KEY `idx_games_expires_at` (`expires_at`),
   CONSTRAINT `fk_games_mode` FOREIGN KEY (`mode_id`) REFERENCES `game_modes` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB AUTO_INCREMENT=299 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
@@ -358,7 +360,7 @@ CREATE TABLE `votes` (
   CONSTRAINT `fk_votes_game` FOREIGN KEY (`game_id`) REFERENCES `games` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_votes_phase` FOREIGN KEY (`phase_id`) REFERENCES `phases` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_votes_target` FOREIGN KEY (`target_player_id`) REFERENCES `game_players` (`id`) ON DELETE SET NULL
-) ENGINE=InnoDB AUTO_INCREMENT=3542 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=3541 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -383,4 +385,4 @@ UNLOCK TABLES;
 /*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;
 /*!40111 SET SQL_NOTES=@OLD_SQL_NOTES */;
 
--- Dump completed on 2025-08-31 18:11:53
+-- Dump completed on 2025-09-01 17:49:30

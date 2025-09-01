@@ -164,7 +164,7 @@ export default function InspectorCard({
                                 border: `1px solid ${ovGood ? 'rgba(46, 204, 113, .4)' : 'rgba(231, 76, 60, .4)'}`,
                             }}
                         >
-                            {ovGood ? 'ฝ่ายคนดี' : 'ฝ่ายผู้ร้าย'}
+                            {ovGood ? 'Human' : 'Zombie'}
                         </div>
                         <div style={{ marginTop: 10, fontSize: 12, opacity: .7 }}>
                             ปิดอัตโนมัติใน 5 วินาที
