@@ -48,24 +48,6 @@ services:
       - "127.0.0.1:8081:80"
     restart: unless-stopped
 
-  proxy:
-    image: caddy:2-alpine
-    container_name: zom_proxy
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - ./proxy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddydata:/data
-      - caddyconfig:/config
-    environment:
-      APP_DOMAIN: ${APP_DOMAIN}
-      EMAIL_FOR_ACME: ${EMAIL_FOR_ACME}
-    depends_on:
-      - web
-      - api
-    restart: unless-stopped
-
 volumes:
   dbdata:
   caddydata:
