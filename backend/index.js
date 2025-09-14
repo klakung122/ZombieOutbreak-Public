@@ -16,11 +16,12 @@ import voteRoutes from './routes/vote.js';
 const app = express();
 const server = http.createServer(app);
 const PORT = process.env.PORT || 5000;
-const io = initSocket(server, { cors: { origin: ['http://localhost:5173'], credentials: true } })
+const ORIGIN = process.env.CORS_ORIGIN || 'https://zombie.watcharakon.info';
+const io = initSocket(server, { cors: { origin: ORIGIN, credentials: true } })
 
 app.set('io', io)
 
-app.use(cors({ origin: ['http://localhost:5173'], credentials: true }))
+app.use(cors({ origin: ORIGIN, credentials: true }))
 
 app.use(express.json());
 
@@ -42,6 +43,9 @@ app.get('/', (req, res) => {
     res.send('✅ Backend is working!');
 });
 
-server.listen(PORT, () => {
+app.get('/health', (req, res) => res.json({ ok: true }));
+app.get('/api/health', (req, res) => res.json({ ok: true })); // เผื่อสองทาง
+
+server.listen(PORT, '0.0.0.0', () => {
     console.log(`🚀 Server running at http://localhost:${PORT}`);
 });

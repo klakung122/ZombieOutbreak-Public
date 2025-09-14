@@ -1,14 +1,73 @@
 services:
-  mysql:
-    image: mysql:8
-    container_name: mysql
-    restart: always
-    ports:
-      - "3306:3306"
-    env_file:
-      - ./.env
+  db:
+    image: mysql:8.0
+    container_name: app_db
+    environment:
+      MYSQL_DATABASE: ${DB_NAME}
+      MYSQL_USER: ${DB_USER}
+      MYSQL_PASSWORD: ${DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
+    command: ["--default-authentication-plugin=mysql_native_password"]
     volumes:
-      - mysql_data:/var/lib/mysql
+      - dbdata:/var/lib/mysql
+    ports:
+      - "127.0.0.1:3306:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-u${DB_USER}", "-p${DB_PASSWORD}"]
+      interval: 10s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped
+
+  api:
+    build: ./backend
+    container_name: app_api
+    environment:
+      PORT: 5000
+      DB_HOST: db
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_NAME: ${DB_NAME}
+      PORT: ${PORT}
+      CORS_ORIGIN: ${CORS_ORIGIN}
+      NODE_ENV: production
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:5000:5000"
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: app_web
+    environment:
+      NODE_ENV: production
+    ports:
+      - "127.0.0.1:8080:80"
+    restart: unless-stopped
+
+  proxy:
+    image: caddy:2-alpine
+    container_name: app_proxy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN}
+      EMAIL_FOR_ACME: ${EMAIL_FOR_ACME}
+    depends_on:
+      - web
+      - api
+    restart: unless-stopped
 
 volumes:
-  mysql_data:
+  dbdata:
+  caddydata:
+  caddyconfig:
