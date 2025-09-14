@@ -17,15 +17,12 @@ const app = express();
 const server = http.createServer(app);
 const PORT = process.env.PORT || 5000;
 const ORIGIN = process.env.CORS_ORIGIN || 'https://zombie.watcharakon.info';
-const io = new SocketIOServer(server, {
+const io = initSocket(server, {
     path: '/socket.io',
     transports: ['websocket', 'polling'],
-    cors: {
-        origin: ORIGIN,
-        credentials: true,
-        methods: ['GET', 'POST'],
-    },
+    cors: { origin: ORIGIN, credentials: true },
 })
+
 io.engine.on('connection_error', (err) => {
     console.error('WS conn error:', err.code, err.message, err.context?.headers?.origin)
 })

@@ -7,17 +7,14 @@ export function initSocket(server, options = {}) {
     const ORIGIN = options?.cors?.origin || '*'
 
     const io = new Server(server, {
-        // สำคัญ: ให้ path ตรงกับ proxy/client
         path: options.path || '/socket.io',
-        // เปิด fallback ไว้ก่อน เวลา proxy/เครือข่ายงอแง
         transports: options.transports || ['websocket', 'polling'],
         cors: {
-            origin: ORIGIN,           // อย่าใช้ * ถ้ามี credentials
+            origin: ORIGIN,
             credentials: true,
             methods: ['GET', 'POST'],
         },
     })
-
     io.engine.on('connection_error', (err) => {
         console.error('WS conn error:', err.code, err.message, {
             reqOrigin: err.context?.request?.headers?.origin,
