@@ -5,7 +5,8 @@ import cors from "cors";
 import path from 'path';
 import http from "http";
 import gameRoutes from './routes/games.js';
-import { Server as SocketIOServer } from 'socket.io'
+import { Server as SocketIOServer } from 'socket.io';
+import { initSocket } from './socket.js';
 import policeRoutes from './routes/police.js';
 import doctorRoutes from './routes/doctor.js';
 import alphaRoutes from './routes/alpha.js';
