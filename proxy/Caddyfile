@@ -1,4 +1,4 @@
-{zombie.watcharakon.info} {
+zombie.watcharakon.info {
   encode gzip
 
   handle /socket.io* { reverse_proxy zom_api:5000 }
@@ -7,5 +7,5 @@
 
   handle             { reverse_proxy zom_web:80 }
 
-  tls {klakung122@gmail.com}
+  tls klakung122@gmail.com
 }
