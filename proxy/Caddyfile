@@ -1,4 +1,4 @@
-{$APP_DOMAIN} {
+{zombie.watcharakon.info} {
   encode gzip
 
   handle /socket.io* { reverse_proxy zom_api:5000 }
@@ -7,5 +7,5 @@
 
   handle             { reverse_proxy zom_web:80 }
 
-  tls {$EMAIL_FOR_ACME}
+  tls {klakung122@gmail.com}
 }
