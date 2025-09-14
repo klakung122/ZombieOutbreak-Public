@@ -1,25 +1,11 @@
 {$APP_DOMAIN} {
   encode gzip
 
-  # socket.io ต้องเข้าหลังบ้าน
-  handle /socket.io* {
-    reverse_proxy zom_api:5000
-  }
+  handle /socket.io* { reverse_proxy zom_api:5000 }
+  handle /api*       { reverse_proxy zom_api:5000 }
+  handle /uploads*   { reverse_proxy zom_api:5000 }
 
-  # ไม่ strip /api และชี้ชื่อคอนเทนเนอร์จริง
-  handle /api* {
-    reverse_proxy zom_api:5000
-  }
-
-  # static upload ที่ backend
-  handle /uploads* {
-    reverse_proxy zom_api:5000
-  }
-
-  # ที่เหลือคือ frontend
-  handle {
-    reverse_proxy zom_web:80
-  }
+  handle             { reverse_proxy zom_web:80 }
 
   tls {$EMAIL_FOR_ACME}
 }
