@@ -5,7 +5,7 @@ import cors from "cors";
 import path from 'path';
 import http from "http";
 import gameRoutes from './routes/games.js';
-import { initSocket } from './socket.js';
+import { Server as SocketIOServer } from 'socket.io'
 import policeRoutes from './routes/police.js';
 import doctorRoutes from './routes/doctor.js';
 import alphaRoutes from './routes/alpha.js';
@@ -17,11 +17,27 @@ const app = express();
 const server = http.createServer(app);
 const PORT = process.env.PORT || 5000;
 const ORIGIN = process.env.CORS_ORIGIN || 'https://zombie.watcharakon.info';
-const io = initSocket(server, { cors: { origin: ORIGIN, credentials: true } })
+const io = new SocketIOServer(server, {
+    path: '/socket.io',
+    transports: ['websocket', 'polling'],
+    cors: {
+        origin: ORIGIN,
+        credentials: true,
+        methods: ['GET', 'POST'],
+    },
+})
+io.engine.on('connection_error', (err) => {
+    console.error('WS conn error:', err.code, err.message, err.context?.headers?.origin)
+})
+
+app.set('trust proxy', 1)
 
 app.set('io', io)
 
-app.use(cors({ origin: ORIGIN, credentials: true }))
+app.use(cors({
+    origin: ORIGIN,
+    credentials: true,
+}))
 
 app.use(express.json());
 
@@ -43,7 +59,6 @@ app.get('/', (req, res) => {
     res.send('✅ Backend is working!');
 });
 
-app.get('/health', (req, res) => res.json({ ok: true }));
 app.get('/api/health', (req, res) => res.json({ ok: true })); // เผื่อสองทาง
 
 server.listen(PORT, '0.0.0.0', () => {

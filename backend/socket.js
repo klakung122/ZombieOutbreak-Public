@@ -4,8 +4,24 @@ import pool from './db.js'
 import { getCountdown } from './countdownManager.js'
 
 export function initSocket(server, options = {}) {
+    const ORIGIN = options?.cors?.origin || '*'
+
     const io = new Server(server, {
-        cors: options.cors || { origin: '*', credentials: true },
+        // สำคัญ: ให้ path ตรงกับ proxy/client
+        path: options.path || '/socket.io',
+        // เปิด fallback ไว้ก่อน เวลา proxy/เครือข่ายงอแง
+        transports: options.transports || ['websocket', 'polling'],
+        cors: {
+            origin: ORIGIN,           // อย่าใช้ * ถ้ามี credentials
+            credentials: true,
+            methods: ['GET', 'POST'],
+        },
+    })
+
+    io.engine.on('connection_error', (err) => {
+        console.error('WS conn error:', err.code, err.message, {
+            reqOrigin: err.context?.request?.headers?.origin,
+        })
     })
 
     // ให้ที่อื่นเรียกใช้งานได้ (เช่น startGameInternal)

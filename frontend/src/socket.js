@@ -1,16 +1,9 @@
 import { io } from 'socket.io-client'
-
-// ชี้ไปยัง BACKEND ของคุณ
 const API_BASE = import.meta.env.VITE_API_BASE
 
 export const socket = io(API_BASE, {
-    transports: ['websocket'],
-    withCredentials: true,
+    path: '/socket.io',
+    transports: ['websocket', 'polling'], // เปิด fallback
+    withCredentials: true, // ถ้าไม่ได้ใช้ cookie จะ false ก็ได้
     autoConnect: true,
 })
-
-export function joinRoom(token) {
-    const t = String(token || '').toUpperCase().trim()
-    if (!t) return
-    socket.emit('room:join', t)
-}
