@@ -155,6 +155,11 @@ async function resumeCtx() {
 // ---------- Public API ----------
 export function setSfxEnabled(enabled) { _enabled = !!enabled; }
 
+// เรียกตอนแอพ mount เพื่อเตรียมตัวปลดล็อกเสียง (ไม่ต้องมีเสียงดัง)
+export function primeSfx() {
+    _attachUnlock(); // แค่ลงทะเบียน gesture listeners ไว้ตั้งแต่เนิ่น ๆ
+}
+
 // volume master (เฉพาะ WebAudio)
 export function setMasterVolume(v = 1) {
     if (gainNode) gainNode.gain.value = Math.min(1, Math.max(0, v));

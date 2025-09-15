@@ -9,7 +9,7 @@ import NightDirector from '../components/phase/NightDirector'
 import DayDirector from '../components/phase/DayDirector'
 import VoteResultsOverlay from '../components/VoteResultsOverlay'
 import DeadOverlay from '../components/phase/DeadOverlay'
-import { playSfx, playMorningSequence, playRoleSfx, setSfxEnabled } from '../utils/sfx'
+import { playSfx, playMorningSequence, playRoleSfx, setSfxEnabled, primeSfx } from '../utils/sfx'
 import { createPortal } from "react-dom";
 import Swal from 'sweetalert2'
 
@@ -95,6 +95,8 @@ function Game({ token }) {
     // 2.1) ตั้งค่าเริ่มจาก session ทันทีที่ mount (กันเสียงหลุดก่อนรู้ผลจาก API)
     useEffect(() => {
         setSfxEnabled(!!(session?.isHost === true))
+        // เตรียมปลดล็อกเสียงล่วงหน้า เพื่อให้ "แตะครั้งแรก" ที่หน้าไหนก็ได้ปลดล็อกทันที
+        primeSfx();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [])  // run ครั้งเดียวตอน mount
 
@@ -525,6 +527,7 @@ function Game({ token }) {
                             type="button"
                             className={`btn-start ${isReady ? 'is-ready' : ''}`}
                             onClick={toggleReady}
+                            onPointerDown={primeSfx}  // แตะปุ๊บ “ปลดล็อก” ชัวร์
                             disabled={loading || !playerId}
                         >
                             {isReady ? 'ยังไม่พร้อม' : 'พร้อม'}
