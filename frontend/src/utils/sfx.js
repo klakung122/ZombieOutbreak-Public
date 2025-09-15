@@ -1,10 +1,8 @@
-// src/utils/sfx.js
-// SFX helper: preload + user-gesture unlock + groups + Promise-based play (queue-able)
+// src/utils/sfx.js (WebAudio-first, media-element fallback, iOS-hardened)
 
 const manifest = {
     sleep: '/sfx/sleep.mp3',
     wake: '/sfx/wake.mp3',
-
     Doctor_sleep: '/sfx/Doctor_sleep.mp3',
     Doctor_wake: '/sfx/Doctor_wake.mp3',
     Hunter_sleep: '/sfx/Hunter_sleep.mp3',
@@ -15,31 +13,24 @@ const manifest = {
     Police_wake: '/sfx/Police_wake.mp3',
     Inspector_sleep: '/sfx/Inspector_sleep.mp3',
     Inspector_wake: '/sfx/Inspector_wake.mp3',
-
     dead: '/sfx/dead.mp3',
     no_dead: '/sfx/no_dead.mp3',
     infected: '/sfx/infected.mp3',
     no_infected: '/sfx/no_infected.mp3',
 };
 
-// preload masters
-const masters = Object.fromEntries(
-    Object.entries(manifest).map(([k, url]) => {
-        const a = new Audio(url);
-        a.preload = 'auto';
-        return [k, a];
-    })
-);
+// ---------- WebAudio core ----------
+const AudioCtx = (typeof window !== 'undefined')
+    ? (window.AudioContext || window.webkitAudioContext)
+    : null;
 
-let _unlocked = false;
-let _listenersAttached = false;
-let _enabled = false; // เริ่มแบบปิดเสียงไว้ก่อน ปลอดภัยกว่า
+let ctx = null;                 // AudioContext
+let gainNode = null;            // master gain (volume 0..1)
+let buffers = {};               // {key: AudioBuffer}
+let usingWebAudio = false;
+let _enabled = false;
 
-// de-bounce map
-const _lastPlayAt = new Map();
-
-// groups -> Set<HTMLAudioElement currently playing>
-const _groupNodes = new Map(); // group => Set(node)
+const _groupNodes = new Map(); // group => Set<{ stop:()=>void }>
 function _groupSet(group) {
     const g = group || 'default';
     if (!_groupNodes.has(g)) _groupNodes.set(g, new Set());
@@ -52,56 +43,135 @@ export function waitGroupIdle(group = 'default', timeoutMs = 6000, pollMs = 80) 
         const start = Date.now();
         const tick = () => {
             if (set.size === 0) return resolve();
-            if (Date.now() - start >= timeoutMs) return resolve(); // กันค้าง
-            setTimeout(tick, pollMs); // ใช้ timer แทน rAF → ทำงานได้แม้แท็บเบื้องหลัง
+            if (Date.now() - start >= timeoutMs) return resolve();
+            setTimeout(tick, pollMs);
         };
         tick();
     });
 }
-
-const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 export function stopGroup(group = 'default') {
     const set = _groupNodes.get(group);
     if (!set) return;
-    for (const node of Array.from(set)) {
-        try { node.pause(); node.currentTime = 0; } catch { }
-        set.delete(node);
-    }
+    for (const node of Array.from(set)) { try { node.stop?.() } catch { } set.delete(node); }
 }
+
+// fallback media elements (ถ้า WebAudio ใช้ไม่ได้)
+const mediaMasters = Object.fromEntries(
+    Object.entries(manifest).map(([k, url]) => {
+        const a = new Audio(url);
+        a.preload = 'auto';
+        a.crossOrigin = 'anonymous';
+        a.setAttribute?.('playsinline', '');
+        return [k, a];
+    })
+);
+
+let _unlocked = false;
+let _listenersAttached = false;
+const _lastPlayAt = new Map();
 
 function _attachUnlock() {
     if (_listenersAttached) return;
     _listenersAttached = true;
-    const unlock = () => {
+
+    const unlock = async () => {
         if (_unlocked) return;
         _unlocked = true;
-        try {
-            Object.values(masters).forEach(a => {
+
+        // Init WebAudio once
+        if (AudioCtx && !ctx) {
+            try {
+                ctx = new AudioCtx({ latencyHint: 'interactive' });
+                gainNode = ctx.createGain();
+                gainNode.gain.value = 1;
+                gainNode.connect(ctx.destination);
+                usingWebAudio = true;
+                await ctx.resume();
+                // prime a silent buffer (ช่วย iOS)
+                const silence = ctx.createBuffer(1, 1, ctx.sampleRate);
+                const src = ctx.createBufferSource();
+                src.buffer = silence;
+                src.connect(gainNode);
+                try { src.start(0); } catch { }
+            } catch {
+                usingWebAudio = false;
+            }
+        }
+
+        // Preload buffers (parallel)
+        if (usingWebAudio) {
+            try {
+                await Promise.all(Object.entries(manifest).map(async ([k, url]) => {
+                    if (buffers[k]) return;
+                    const res = await fetch(url, { credentials: 'omit', cache: 'force-cache' });
+                    const arr = await res.arrayBuffer();
+                    buffers[k] = await ctx.decodeAudioData(arr);
+                }));
+            } catch {
+                // ถ้า decode fail ทั้งหมด → ตกกลับ media element
+                usingWebAudio = false;
+            }
+        }
+
+        // Prime media elements (mute แล้ว play/stop) เป็น fallback
+        if (!usingWebAudio) {
+            Object.values(mediaMasters).forEach(a => {
                 a.muted = true;
                 const p = a.play();
                 const done = () => { try { a.pause(); a.currentTime = 0; a.muted = false; } catch { } };
-                if (p && p.then) p.then(done).catch(done);
-                else done();
+                if (p && p.then) p.then(done).catch(done); else done();
             });
-        } catch { }
+        }
     };
-    window.addEventListener('click', unlock, { once: true, passive: true });
-    window.addEventListener('touchstart', unlock, { once: true, passive: true });
+
+    const tryResume = async () => {
+        if (ctx && ctx.state !== 'running') {
+            try { await ctx.resume(); } catch { }
+        }
+    };
+
+    const gestures = ['pointerdown', 'touchstart', 'click', 'keydown'];
+    gestures.forEach(ev => window.addEventListener(ev, unlock, { once: true, passive: true }));
+    gestures.forEach(ev => window.addEventListener(ev, tryResume, { passive: true }));
+
+    document.addEventListener('visibilitychange', async () => {
+        if (document.visibilityState === 'visible') {
+            if (ctx && ctx.state !== 'running') {
+                try { await ctx.resume(); } catch { }
+            }
+        }
+    }, false);
+    window.addEventListener('pageshow', async () => { if (ctx) { try { await ctx.resume(); } catch { } } }, false);
+}
+
+// resume helper ก่อนเล่นทุกครั้ง (กัน context suspended)
+async function resumeCtx() {
+    if (!ctx) return;
+    if (ctx.state !== 'running') {
+        try { await ctx.resume(); } catch { }
+    }
+}
+
+// ---------- Public API ----------
+export function setSfxEnabled(enabled) { _enabled = !!enabled; }
+
+// volume master (เฉพาะ WebAudio)
+export function setMasterVolume(v = 1) {
+    if (gainNode) gainNode.gain.value = Math.min(1, Math.max(0, v));
 }
 
 /**
- * playSfx(key, opts?) -> Promise<void>
+ * playSfx(key, opts?)
  * opts:
- *  - volume: 0..1 (default 1)
- *  - onceKey: string (throttle duplicate within windowMs)
- *  - windowMs: number (default 400)
+ *  - volume: 0..1
+ *  - onceKey: string, windowMs: number
  *  - delayMs: number
- *  - group: string ("default")
- *  - stopGroup: boolean (stop all in group before playing)
- *  - fallbackMs: number (safety resolve if 'ended' ไม่มา; default 2500)
+ *  - group: string
+ *  - stopGroup: boolean
+ *  - fallbackMs: number (ใช้กับ media fallback เท่านั้น)
  */
-export function playSfx(key, opts = {}) {
-    if (!_enabled) return Promise.resolve();
+export async function playSfx(key, opts = {}) {
+    if (!_enabled) return;
     _attachUnlock();
 
     const {
@@ -110,75 +180,83 @@ export function playSfx(key, opts = {}) {
         windowMs = 400,
         delayMs = 0,
         group = 'default',
-        stopGroup: shouldStopGroup = false, // <-- เปลี่ยนชื่อ option
+        stopGroup: shouldStopGroup = false,
         fallbackMs = 2500,
     } = opts;
 
-    const master = masters[key];
-    if (!master) return Promise.resolve();
-
-    // throttle by onceKey
+    // throttle
     if (onceKey) {
         const now = Date.now();
         const last = _lastPlayAt.get(onceKey) || 0;
-        if (now - last < windowMs) return Promise.resolve();
+        if (now - last < windowMs) return;
         _lastPlayAt.set(onceKey, now);
     }
 
-    const run = () => new Promise((resolve) => {
+    if (delayMs > 0) await new Promise(r => setTimeout(r, delayMs));
+
+    if (usingWebAudio) {
+        // WebAudio path
+        try {
+            await resumeCtx();
+            if (shouldStopGroup) stopGroup(group);
+
+            const buf = buffers[key];
+            if (!buf) return;
+
+            const src = ctx.createBufferSource();
+            src.buffer = buf;
+
+            const g = ctx.createGain();
+            g.gain.value = Math.min(1, Math.max(0, volume));
+
+            src.connect(g);
+            g.connect(gainNode || ctx.destination);
+
+            const gset = _groupSet(group);
+            const handle = { stop: () => { try { src.stop(0); } catch { } gset.delete(handle); } };
+            gset.add(handle);
+
+            return new Promise((resolve) => {
+                const cleanup = () => { gset.delete(handle); resolve(); };
+                src.onended = cleanup;
+                try { src.start(0); } catch { cleanup(); }
+                // กัน onended ไม่มา
+                setTimeout(cleanup, (buf.duration * 1000) + 300);
+            });
+        } catch {
+            // ถ้า WebAudio ล้ม → ตกลง media path
+        }
+    }
+
+    // Media element fallback (เหมือนของเดิม แต่ resume-friendly)
+    return new Promise((resolve) => {
         try {
             if (shouldStopGroup) stopGroup(group);
+            const master = mediaMasters[key];
+            if (!master) return resolve();
             const node = master.cloneNode(true);
-            node.volume = volume;
+            node.volume = Math.min(1, Math.max(0, volume));
             node.currentTime = 0;
+            node.crossOrigin = 'anonymous';
+            node.setAttribute?.('playsinline', '');
 
-            // register to group
             const gset = _groupSet(group);
-            gset.add(node);
+            const handle = { stop: () => { try { node.pause(); node.currentTime = 0; } catch { } gset.delete(handle); } };
+            gset.add(handle);
 
-            const clean = () => {
-                try { node.pause(); } catch { }
-                gset.delete(node);
-                node.removeEventListener('ended', onEnd);
-                clearTimeout(tid);
-                node.removeEventListener('loadedmetadata', onMeta);
-                resolve();
-            };
+            const clean = () => { gset.delete(handle); node.removeEventListener('ended', onEnd); resolve(); };
             const onEnd = () => clean();
-            let effMs = Number.isFinite(node.duration) && node.duration > 0
-                ? node.duration * 1000 + 200
-                : (Number.isFinite(master.duration) && master.duration > 0
-                    ? master.duration * 1000 + 200
-                    : fallbackMs);
-            let tid = setTimeout(clean, effMs);
 
-            // ถ้า metadata เพิ่งโหลด คำนวณใหม่อีกรอบให้แม่นขึ้น
-            const onMeta = () => {
-                const d = Number(node.duration);
-                if (Number.isFinite(d) && d > 0) {
-                    clearTimeout(tid);
-                    tid = setTimeout(clean, d * 1000 + 200);
-                }
-            };
-            node.addEventListener('loadedmetadata', onMeta, { once: true });
+            let tid = setTimeout(clean, (Number.isFinite(node.duration) && node.duration > 0) ? node.duration * 1000 + 200 : fallbackMs);
+            node.addEventListener('ended', onEnd, { once: true });
 
-            node.addEventListener('ended', onEnd);
             const p = node.play();
-            if (p && p.catch) p.catch(() => { /* autoplay blocked -> still resolve by fallback */ });
-        } catch {
-            resolve();
-        }
+            if (p && p.catch) p.catch(() => {/* autoplay blocked; เรากันด้วย unlock แล้ว */ });
+        } catch { resolve(); }
     });
-
-    if (delayMs > 0) {
-        return new Promise(res => setTimeout(res, delayMs)).then(run);
-    }
-    return run();
 }
 
-export function setSfxEnabled(enabled) { _enabled = !!enabled; }
-
-export function playRoleSfx(roleCode, type /* 'wake' | 'sleep' */) {
+export function playRoleSfx(roleCode, type) {
     const code = String(roleCode || '').toUpperCase();
     const t = String(type || '').toLowerCase();
     const keyMap = {
@@ -194,13 +272,11 @@ export function playRoleSfx(roleCode, type /* 'wake' | 'sleep' */) {
     return Promise.resolve();
 }
 
-/** Queue helper: เล่นเป็นลำดับทีละตัว */
 export async function playSfxSeq(items, common = {}) {
     for (const it of items) {
         if (!it) continue;
-        if (typeof it === 'string') {
-            await playSfx(it, common);
-        } else {
+        if (typeof it === 'string') { await playSfx(it, common); }
+        else {
             const { key, ...opts } = it;
             if (!key) continue;
             await playSfx(key, { ...common, ...opts });
@@ -208,34 +284,22 @@ export async function playSfxSeq(items, common = {}) {
     }
 }
 
-/** morning sequence: wake (เล่นจาก overlay อยู่แล้ว) → dead/no_dead → infected/no_infected */
-export async function playMorningSequence({
-    dead,
-    infected,
-    delayAfterWakeMs = 400,   // ⬅️ หน่วงเพิ่มหลัง wake
-}) {
-    // รอให้กลุ่ม 'system' (wake) เงียบ หรือ timeout สั้น ๆ
-    if (document.hidden) {
-        stopGroup('system');       // ถ้าแท็บไม่โฟกัส ตัด wake ทิ้ง
-        await sleep(50);
-    } else {
-        await Promise.race([
-            waitGroupIdle('system', 2500, 80),  // รอ wake จบจริง
-            sleep(900),                         // กันค้าง
-        ]);
-        // ⬅️ หน่วงต่ออีกเล็กน้อยตามต้องการ
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+export async function playMorningSequence({ dead, infected, delayAfterWakeMs = 400 }) {
+    // ถ้าแท็บไม่โฟกัส ตัด wake ทิ้งเหมือนเดิม
+    if (document.hidden) { stopGroup('system'); await sleep(50); }
+    else {
+        await Promise.race([waitGroupIdle('system', 2500, 80), sleep(900)]);
         await sleep(delayAfterWakeMs);
     }
-
-    // จากนั้นค่อยเล่นคิวเช้าแบบเรียงต่อกัน
     return playSfxSeq(
         [
             { key: dead ? 'dead' : 'no_dead', stopGroup: true },
             { key: infected ? 'infected' : 'no_infected' },
         ],
-        { group: 'morning', fallbackMs: 8000 }
+        { group: 'morning' }
     );
 }
 
-// export masters เผื่ออยากเข้าถึงตรง ๆ
-export { masters as sounds };
+// export บางอย่างให้เข้าถึงตรงๆ
+export const sounds = manifest;
